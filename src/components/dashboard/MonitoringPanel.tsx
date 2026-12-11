@@ -12,6 +12,7 @@ import {
   Eye,
   Pencil,
   RefreshCw,
+  Search,
   Settings2,
   X,
 } from 'lucide-react';
@@ -23,7 +24,6 @@ import {
 import { useToast } from '../../context/ToastContext';
 import type { ServerWorksheetDataResponse } from '../../services/api/apiClient';
 import type {
-  FilterOperator,
   SpreadsheetColumn,
   SpreadsheetRow,
 } from '../../types/spreadsheet';
@@ -44,13 +44,6 @@ interface MonitoringPanelProps {
   onFilteredCountChange?: (count: number) => void;
 }
 
-const OPERATOR_OPTIONS: Array<{ value: FilterOperator; label: string }> = [
-  { value: 'contains', label: 'Di dalam' },
-  { value: 'equals', label: 'Sama dengan' },
-  { value: 'starts_with', label: 'Diawali' },
-  { value: 'not_contains', label: 'Tidak memuat' },
-];
-
 const PURE_NUMBER_PATTERN = /^-?\d+(?:\.\d+)?$/;
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
@@ -66,21 +59,10 @@ function compareValues(aRaw: string, bRaw: string): number {
   return collator.compare(a, b);
 }
 
-function matchesOperator(value: string, query: string, operator: FilterOperator): boolean {
-  const normalizedVal = value.trim().toLowerCase();
+function matchesContains(value: string, query: string): boolean {
   const normalizedQuery = query.trim().toLowerCase();
   if (!normalizedQuery) return true;
-
-  switch (operator) {
-    case 'contains':
-      return normalizedVal.includes(normalizedQuery);
-    case 'equals':
-      return normalizedVal === normalizedQuery;
-    case 'starts_with':
-      return normalizedVal.startsWith(normalizedQuery);
-    case 'not_contains':
-      return !normalizedVal.includes(normalizedQuery);
-  }
+  return value.trim().toLowerCase().includes(normalizedQuery);
 }
 
 export function MonitoringPanel({
@@ -102,12 +84,10 @@ export function MonitoringPanel({
     queryServerData,
   } = useSpreadsheet();
 
-  const operatorId = useId();
   const colTargetId = useId();
   const searchInputId = useId();
   const pageSizeId = useId();
 
-  const [operator, setOperator] = useState<FilterOperator>('contains');
   const [targetColumnKey, setTargetColumnKey] = useState<string>('all');
   const [searchValue, setSearchValue] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -146,7 +126,6 @@ export function MonitoringPanel({
 
   useEffect(() => {
     if (resetSignal > 0) {
-      setOperator('contains');
       setTargetColumnKey('all');
       setSearchValue('');
       setDebouncedSearch('');
@@ -167,7 +146,7 @@ export function MonitoringPanel({
     queryServerData(target.connection.id, {
       worksheetId: target.worksheet.id,
       q: debouncedSearch,
-      operator,
+      operator: 'contains',
       column: targetColumnKey,
       sortBy: customSortConfig === null ? 'none' : customSortConfig?.key,
       sortDir: customSortConfig?.direction,
@@ -197,7 +176,6 @@ export function MonitoringPanel({
     target.connection,
     target.worksheet,
     debouncedSearch,
-    operator,
     targetColumnKey,
     customSortConfig,
     page,
@@ -260,16 +238,11 @@ export function MonitoringPanel({
 
     return localRows.filter((row) => {
       if (targetColumnKey === 'all') {
-        if (operator === 'not_contains') {
-          return localColumns.every((col) =>
-            matchesOperator(row.cells[col.key] ?? '', q, 'not_contains'),
-          );
-        }
-        return localColumns.some((col) => matchesOperator(row.cells[col.key] ?? '', q, operator));
+        return localColumns.some((col) => matchesContains(row.cells[col.key] ?? '', q));
       }
-      return matchesOperator(row.cells[targetColumnKey] ?? '', q, operator);
+      return matchesContains(row.cells[targetColumnKey] ?? '', q);
     });
-  }, [isBackendMode, localRows, localColumns, searchValue, operator, targetColumnKey]);
+  }, [isBackendMode, localRows, localColumns, searchValue, targetColumnKey]);
 
   const totalMatchedCount = isBackendMode ? (serverData?.totalItems ?? 0) : filteredRows.length;
   const totalRawRowCount = isBackendMode
@@ -515,58 +488,39 @@ export function MonitoringPanel({
           </div>
         </div>
 
-        {/* Clean 2-Control Search Bar (Operator + Value) */}
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-          <div className="sm:col-span-4">
-            <label htmlFor={operatorId} className="sr-only">
-              Operator pencarian {target.config.title}
-            </label>
-            <select
-              id={operatorId}
-              value={operator}
-              onChange={(e) => {
-                setOperator(e.target.value as FilterOperator);
+        {/* Clean Full-Width Search Bar */}
+        <div className="relative">
+          <label htmlFor={searchInputId} className="sr-only">
+            Nilai pencarian {target.config.title}
+          </label>
+          <Search
+            className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-text-secondary"
+            aria-hidden="true"
+          />
+          <input
+            id={searchInputId}
+            type="text"
+            value={searchValue}
+            onChange={(e) => {
+              setSearchValue(e.target.value);
+              if (!isBackendMode) setPage(1);
+            }}
+            placeholder="Masukkan nilai (nama, no tiket, site)..."
+            className="min-h-9.5 w-full rounded-lg border border-amber-200 bg-white py-1.5 pr-8 pl-8.5 text-xs text-text-primary placeholder:text-slate-400 focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/20"
+          />
+          {searchValue ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchValue('');
                 setPage(1);
               }}
-              className="min-h-9.5 w-full rounded-lg border border-amber-200 bg-white/95 px-2.5 py-1.5 text-xs font-medium text-text-primary focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/20"
+              aria-label="Hapus nilai pencarian"
+              className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-text-secondary hover:bg-slate-100 hover:text-text-primary"
             >
-              {OPERATOR_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="relative sm:col-span-8">
-            <label htmlFor={searchInputId} className="sr-only">
-              Nilai pencarian {target.config.title}
-            </label>
-            <input
-              id={searchInputId}
-              type="text"
-              value={searchValue}
-              onChange={(e) => {
-                setSearchValue(e.target.value);
-                if (!isBackendMode) setPage(1);
-              }}
-              placeholder="Masukkan nilai (nama, no tiket, site)..."
-              className="min-h-9.5 w-full rounded-lg border border-amber-200 bg-white py-1.5 pr-8 pl-3 text-xs text-text-primary placeholder:text-slate-400 focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/20"
-            />
-            {searchValue ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchValue('');
-                  setPage(1);
-                }}
-                aria-label="Hapus nilai pencarian"
-                className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-text-secondary hover:bg-slate-100 hover:text-text-primary"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
 
         {/* Optional Source & Target Column Drawer */}

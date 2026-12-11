@@ -15,7 +15,6 @@ import {
 } from '../../context/SpreadsheetContext';
 import { useToast } from '../../context/ToastContext';
 import type {
-  FilterOperator,
   SpreadsheetColumn,
   SpreadsheetRow,
 } from '../../types/spreadsheet';
@@ -29,21 +28,12 @@ interface CsoTicketPanelProps {
   resetSignal: number;
 }
 
-const OPERATOR_OPTIONS: Array<{ value: FilterOperator; label: string }> = [
-  { value: 'contains', label: 'Di dalam' },
-  { value: 'equals', label: 'Sama dengan' },
-  { value: 'starts_with', label: 'Diawali' },
-  { value: 'not_contains', label: 'Tidak memuat' },
-];
-
 export function CsoTicketPanel({ target, dateFilter, resetSignal }: CsoTicketPanelProps) {
   const { showToast } = useToast();
   const { isBackendMode, syncRevision, queryServerData } = useSpreadsheet();
 
-  const operatorId = useId();
   const searchId = useId();
 
-  const [operator, setOperator] = useState<FilterOperator>('contains');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
@@ -74,7 +64,6 @@ export function CsoTicketPanel({ target, dateFilter, resetSignal }: CsoTicketPan
 
   useEffect(() => {
     if (resetSignal > 0) {
-      setOperator('contains');
       setSearchInput('');
       setDebouncedSearch('');
       setSortDir('desc');
@@ -95,7 +84,7 @@ export function CsoTicketPanel({ target, dateFilter, resetSignal }: CsoTicketPan
     queryServerData(target.connection.id, {
       worksheetId: target.worksheet.id,
       q: debouncedSearch,
-      operator,
+      operator: 'contains',
       dateFilter,
       sortDir,
       page,
@@ -129,7 +118,6 @@ export function CsoTicketPanel({ target, dateFilter, resetSignal }: CsoTicketPan
     target.connection,
     target.worksheet,
     debouncedSearch,
-    operator,
     dateFilter,
     sortDir,
     page,
@@ -194,55 +182,32 @@ export function CsoTicketPanel({ target, dateFilter, resetSignal }: CsoTicketPan
           ) : null}
         </div>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-          <div className="sm:col-span-4">
-            <label htmlFor={operatorId} className="sr-only">
-              Operator pencarian
-            </label>
-            <select
-              id={operatorId}
-              value={operator}
-              onChange={(e) => {
-                setOperator(e.target.value as FilterOperator);
-                setPage(1);
-              }}
-              className="min-h-10 w-full rounded-lg border border-amber-200 bg-white px-2.5 py-2 text-xs font-medium text-text-primary focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/20"
+        <div className="relative">
+          <label htmlFor={searchId} className="sr-only">
+            Cari tiket
+          </label>
+          <Search
+            className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-text-secondary"
+            aria-hidden="true"
+          />
+          <input
+            id={searchId}
+            type="text"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder="Cari nama CSO, nomor tiket, atau site..."
+            className="min-h-10 w-full rounded-lg border border-amber-200 bg-white py-2 pr-8 pl-8.5 text-xs text-text-primary placeholder:text-slate-400 focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/20"
+          />
+          {searchInput ? (
+            <button
+              type="button"
+              onClick={() => setSearchInput('')}
+              aria-label="Hapus pencarian"
+              className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-text-secondary hover:bg-slate-100 hover:text-text-primary"
             >
-              {OPERATOR_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="relative sm:col-span-8">
-            <label htmlFor={searchId} className="sr-only">
-              Cari tiket
-            </label>
-            <Search
-              className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-text-secondary"
-              aria-hidden="true"
-            />
-            <input
-              id={searchId}
-              type="text"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Cari nama CSO, nomor tiket, atau site..."
-              className="min-h-10 w-full rounded-lg border border-amber-200 bg-white py-2 pr-8 pl-8 text-xs text-text-primary placeholder:text-slate-400 focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/20"
-            />
-            {searchInput ? (
-              <button
-                type="button"
-                onClick={() => setSearchInput('')}
-                aria-label="Hapus pencarian"
-                className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-text-secondary hover:bg-slate-100 hover:text-text-primary"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
       </div>
 

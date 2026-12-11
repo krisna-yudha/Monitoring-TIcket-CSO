@@ -241,7 +241,7 @@ describe('Application Integration Flows', () => {
     });
   });
 
-  it('renders dual monitoring panels on Dashboard for multi-tab spreadsheets and filters by operator', async () => {
+  it('renders dual monitoring panels on Dashboard for multi-tab spreadsheets and filters by search query', async () => {
     const mock = createMockDataSource();
     renderWithRouter('/integrations', mock.dataSource);
 
@@ -269,10 +269,8 @@ describe('Application Integration Flows', () => {
       expect(screen.getAllByText('Department').length).toBeGreaterThan(0);
     });
 
-    // Test operator filter on Left Panel
-    const leftOperator = screen.getByLabelText(/Operator pencarian TIKET ESKALASI/i);
+    // Test search on Left Panel
     const leftInput = screen.getByLabelText(/Nilai pencarian TIKET ESKALASI/i);
-    fireEvent.change(leftOperator, { target: { value: 'equals' } });
     fireEvent.change(leftInput, { target: { value: 'Andrew' } });
 
     await waitFor(() => {

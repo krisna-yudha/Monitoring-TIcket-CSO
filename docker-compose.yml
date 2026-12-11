@@ -17,7 +17,7 @@ services:
     volumes:
       - eskal_mariadb_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      test: [ "CMD", "healthcheck.sh", "--connect", "--innodb_initialized" ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -34,9 +34,8 @@ services:
         condition: service_healthy
     environment:
       PORT: 3001
-      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8082,http://127.0.0.1:8082}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8082,http://127.0.0.1:8082,https://monitoring.dgpro.web.id}
       DB_HOST: db
-      DB_PORT: 3306
       DB_USER: ${DB_USER:-eskal}
       DB_PASSWORD: ${DB_PASSWORD:-monit_tiket123}
       DB_NAME: ${DB_NAME:-monit_tiket}
@@ -49,7 +48,7 @@ services:
     ports:
       - "${API_PORT:-3001}:3001"
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then((r)=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      test: [ "CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then((r)=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))" ]
       interval: 15s
       timeout: 5s
       retries: 5
