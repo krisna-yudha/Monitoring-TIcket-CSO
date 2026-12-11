@@ -8,10 +8,10 @@ services:
       - --collation-server=utf8mb4_unicode_ci
       - --max-allowed-packet=64M
     environment:
-      MARIADB_DATABASE: ${DB_NAME:-eskal_sheets}
+      MARIADB_DATABASE: ${DB_NAME:-monit_tiket}
       MARIADB_USER: ${DB_USER:-eskal}
-      MARIADB_PASSWORD: ${DB_PASSWORD:-eskalpass123}
-      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-eskalroot123}
+      MARIADB_PASSWORD: ${DB_PASSWORD:-monit_tiket123}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-monit_tiket123}
     ports:
       - "${DB_PORT_EXPOSE:-3307}:3306"
     volumes:
@@ -34,12 +34,12 @@ services:
         condition: service_healthy
     environment:
       PORT: 3001
-      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080,http://127.0.0.1:8080}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8082,http://127.0.0.1:8082}
       DB_HOST: db
       DB_PORT: 3306
       DB_USER: ${DB_USER:-eskal}
-      DB_PASSWORD: ${DB_PASSWORD:-eskalpass123}
-      DB_NAME: ${DB_NAME:-eskal_sheets}
+      DB_PASSWORD: ${DB_PASSWORD:-monit_tiket123}
+      DB_NAME: ${DB_NAME:-monit_tiket}
       AUTH_SECRET: ${AUTH_SECRET:-change-this-docker-secret-before-production}
       TOKEN_TTL_HOURS: ${TOKEN_TTL_HOURS:-12}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-admin123}
@@ -65,7 +65,7 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "${APP_PORT:-8080}:80"
+      - "${APP_PORT:-8082}:80"
 
 volumes:
   eskal_mariadb_data:

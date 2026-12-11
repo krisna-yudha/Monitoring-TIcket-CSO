@@ -54,9 +54,9 @@ Prasyarat: **Docker Desktop / Docker Engine** dengan **Docker Compose v2**.
    ```
 
 3. Akses aplikasi di browser:
-   - **Aplikasi Web (Nginx + Reverse Proxy `/api`)**: `http://localhost:8080`
+   - **Aplikasi Web (Nginx + Reverse Proxy `/api`)**: `http://localhost:8082`
    - **Healthcheck Backend API**: `http://localhost:3001/api/health`
-   - **MariaDB Host Port** *(opsional untuk DB client)*: `127.0.0.1:3307`
+   - **MariaDB Host Port** *(opsional untuk DB client)*: `127.0.0.1:3307` (database `monit_tiket`)
 
 4. Perintah Docker yang sering digunakan:
 
