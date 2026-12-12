@@ -47,7 +47,7 @@ function extractGid(url: URL): string | undefined {
 export function buildCsvUrl({
   spreadsheetId,
   isPublished = false,
-  gid = '0',
+  gid,
   sheetName,
   mode = 'export',
 }: BuildCsvUrlParams): string {
@@ -59,7 +59,9 @@ export function buildCsvUrl({
     );
   }
 
-  const safeGid = VALID_GID_PATTERN.test(gid) ? gid : '0';
+  const rawGid = gid?.trim() ?? '';
+  const hasValidGid = VALID_GID_PATTERN.test(rawGid);
+  const safeGid = hasValidGid ? rawGid : '0';
   const trimmedSheet = sheetName?.trim();
 
   if (isPublished) {
@@ -74,7 +76,7 @@ export function buildCsvUrl({
 
   // Google Sheets `/export?format=csv` only accepts numeric `gid`, whereas `/gviz/tq?tqx=out:csv`
   // supports selecting by worksheet `sheet=<name>` when GID is unknown.
-  if (trimmedSheet && !gid) {
+  if (trimmedSheet && !hasValidGid) {
     const params = new URLSearchParams({
       tqx: 'out:csv',
       sheet: trimmedSheet,

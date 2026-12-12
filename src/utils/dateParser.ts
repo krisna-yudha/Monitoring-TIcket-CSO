@@ -277,8 +277,12 @@ export function selectSummaryColumnKeys(
   addIfFound((c) => /\b(nama|cso|pic|petugas|pelanggan|customer|student|name|judul)\b/i.test(c.label));
   // 2. Ticket / ID / reference code column
   addIfFound((c) => /\b(id|tiket|ticket|no\.?\s*tiket|kode|code|nomor)\b/i.test(c.label));
-  // 3. Site / status / category column
-  addIfFound((c) => /\b(site|regional|area|status|jenis|kategori|level)\b/i.test(c.label));
+  // 3. Concise site / regional / status column first, then type/category fallback
+  const beforeTertiary = chosen.length;
+  addIfFound((c) => /\b(site|regional|area|wilayah|lokasi|status)\b/i.test(c.label));
+  if (chosen.length === beforeTertiary) {
+    addIfFound((c) => /\b(jenis|kategori|level|alasan|keterangan|layanan)\b/i.test(c.label));
+  }
   // 4. Timestamp / Date column
   if (dateColumnKey && !chosen.includes(dateColumnKey)) {
     chosen.push(dateColumnKey);
@@ -299,4 +303,24 @@ export function selectSummaryColumnKeys(
   }
 
   return chosen;
+}
+
+export function isSummaryDateColumn(
+  col: SpreadsheetColumn,
+  dateColumnKey: string | null,
+): boolean {
+  return (dateColumnKey !== null && col.key === dateColumnKey) || DATE_HEADER_HINT_RE.test(col.label);
+}
+
+export function isSummaryTicketColumn(
+  col: SpreadsheetColumn,
+  index: number,
+  totalColumns: number,
+  isDateCol: boolean,
+): boolean {
+  if (isDateCol) return false;
+  return (
+    /\b(id|tiket|ticket|no\.?\s*tiket|kode|code|nomor)\b/i.test(col.label) ||
+    (index === 1 && totalColumns >= 3)
+  );
 }

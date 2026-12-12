@@ -195,7 +195,9 @@ export function buildCsvUrl(params: {
   sheetName?: string;
   mode?: CsvTransportMode;
 }): string {
-  const safeGid = params.gid && VALID_GID_PATTERN.test(params.gid) ? params.gid : '0';
+  const rawGid = params.gid?.trim() ?? '';
+  const hasValidGid = Boolean(rawGid && VALID_GID_PATTERN.test(rawGid));
+  const safeGid = hasValidGid ? rawGid : '0';
   const trimmedSheet = params.sheetName?.trim();
 
   if (params.isPublished) {
@@ -203,7 +205,7 @@ export function buildCsvUrl(params: {
     return `https://${ALLOWED_GOOGLE_SHEETS_HOST}/spreadsheets/d/e/${encodeURIComponent(params.spreadsheetId)}/pub?${q.toString()}`;
   }
 
-  if (trimmedSheet && !params.gid) {
+  if (trimmedSheet && !hasValidGid) {
     const q = new URLSearchParams({ tqx: 'out:csv', sheet: trimmedSheet });
     return `https://${ALLOWED_GOOGLE_SHEETS_HOST}/spreadsheets/d/${encodeURIComponent(params.spreadsheetId)}/gviz/tq?${q.toString()}`;
   }
@@ -613,53 +615,95 @@ function decodeJsStringEscapes(input: string): string {
     .replace(/\\\\/g, '\\');
 }
 
+export function extractWorksheetsFromGoogleHtml(html: string): {
+  title?: string;
+  worksheets: WorksheetTab[];
+} {
+  const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(html);
+  let title: string | undefined;
+  if (titleMatch?.[1]) {
+    const cleaned = decodeHtmlEntities(titleMatch[1])
+      .replace(/\s*-\s*Google (?:Drive|Sheets|Spreadsheets)\s*$/i, '')
+      .trim();
+    if (cleaned && !/^sign in/i.test(cleaned)) title = cleaned;
+  }
+
+  const worksheets: WorksheetTab[] = [];
+  const seen = new Set<string>();
+  const itemsBlockPattern =
+    /items\.push\(\{((?:[^"'{}]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*)\}\)/g;
+  let m: RegExpExecArray | null;
+  while ((m = itemsBlockPattern.exec(html)) !== null) {
+    const block = m[1] ?? '';
+    const nameMatch =
+      /(?:^|[,{\s])["']?name["']?\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')/.exec(block);
+    const gidMatch =
+      /(?:^|[,{\s])["']?gid["']?\s*:\s*(?:"(-?\d+)"|'(-?\d+)'|(-?\d+)(?=\s*[,}\]]|$))/.exec(
+        block,
+      );
+    const gid = gidMatch?.[1] ?? gidMatch?.[2] ?? gidMatch?.[3] ?? '';
+    if (!gid || seen.has(gid)) continue;
+    seen.add(gid);
+    const rawName = nameMatch?.[1] ?? nameMatch?.[2] ?? '';
+    const name = decodeHtmlEntities(decodeJsStringEscapes(rawName)).trim();
+    worksheets.push({
+      id: `gid:${gid}`,
+      gid,
+      title: name || `Sheet (GID ${gid})`,
+      source: 'discovered',
+    });
+  }
+
+  const sheetButtonPattern =
+    /<li\b[^>]*\bid=["']sheet-button-(-?\d+)["'][^>]*>([\s\S]*?)<\/li>/gi;
+  while ((m = sheetButtonPattern.exec(html)) !== null) {
+    const gid = m[1] ?? '';
+    if (!gid || seen.has(gid)) continue;
+    seen.add(gid);
+    const liBody = m[2] ?? '';
+    const anchorMatch = /<a\b[^>]*>([\s\S]*?)<\/a>/i.exec(liBody);
+    const rawLabel = (anchorMatch?.[1] ?? liBody).replace(/<[^>]*>/g, ' ');
+    const name = decodeHtmlEntities(rawLabel).replace(/\s+/g, ' ').trim();
+    worksheets.push({
+      id: `gid:${gid}`,
+      gid,
+      title: name || `Sheet (GID ${gid})`,
+      source: 'discovered',
+    });
+  }
+
+  return { title, worksheets };
+}
+
 export async function discoverGoogleWorksheets(
   spreadsheetId: string,
   isPublished = false,
 ): Promise<{ title?: string; worksheets: WorksheetTab[]; corsRestricted: boolean; note?: string }> {
-  if (isPublished) {
-    return {
-      worksheets: [],
-      corsRestricted: false,
-      note: 'Tautan Publish to the web (/d/e/): tambahkan GID tab tambahan secara manual jika perlu.',
-    };
-  }
-
-  const url = `https://${ALLOWED_GOOGLE_SHEETS_HOST}/spreadsheets/d/${encodeURIComponent(spreadsheetId)}/htmlview`;
+  const url = isPublished
+    ? `https://${ALLOWED_GOOGLE_SHEETS_HOST}/spreadsheets/d/e/${encodeURIComponent(spreadsheetId)}/pubhtml`
+    : `https://${ALLOWED_GOOGLE_SHEETS_HOST}/spreadsheets/d/${encodeURIComponent(spreadsheetId)}/htmlview`;
   try {
     const res = await safeGoogleFetch(url, 8000);
     if (!res.ok) {
-      return { worksheets: [], corsRestricted: res.status === 401 || res.status === 403 };
+      return {
+        worksheets: [],
+        corsRestricted: res.status === 401 || res.status === 403,
+        note: 'Daftar tab worksheet tidak dapat diambil otomatis; tambahkan tab manual via GID, Nama Tab, atau URL tab.',
+      };
     }
     const html = await res.text();
-    const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(html);
-    let title: string | undefined;
-    if (titleMatch?.[1]) {
-      const cleaned = decodeHtmlEntities(titleMatch[1])
-        .replace(/\s*-\s*Google (?:Drive|Sheets|Spreadsheets)\s*$/i, '')
-        .trim();
-      if (cleaned && !/^sign in/i.test(cleaned)) title = cleaned;
+    const { title, worksheets } = extractWorksheetsFromGoogleHtml(html);
+
+    let note: string | undefined;
+    if (isPublished && worksheets.length <= 1) {
+      note =
+        'Pada tautan Publish to the web (/d/e/), pastikan opsi "Entire Document" aktif atau tambahkan GID / URL tab ke-2 secara manual jika belum muncul.';
+    } else if (!isPublished && worksheets.length === 0) {
+      note =
+        'Daftar tab tidak ditemukan di htmlview; tab ke-2 tetap bisa ditambahkan manual lewat GID, Nama Tab, atau URL tab.';
     }
 
-    const worksheets: WorksheetTab[] = [];
-    const seen = new Set<string>();
-    const itemPattern =
-      /items\.push\(\{name:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')[^}]*?gid:\s*(?:"(-?\d+)"|'(-?\d+)')/g;
-    let m: RegExpExecArray | null;
-    while ((m = itemPattern.exec(html)) !== null) {
-      const gid = m[3] ?? m[4] ?? '';
-      if (!gid || seen.has(gid)) continue;
-      seen.add(gid);
-      const name = decodeHtmlEntities(decodeJsStringEscapes(m[1] ?? m[2] ?? '')).trim();
-      worksheets.push({
-        id: `gid:${gid}`,
-        gid,
-        title: name || `Sheet (GID ${gid})`,
-        source: 'discovered',
-      });
-    }
-
-    return { title, worksheets, corsRestricted: false };
+    return { title, worksheets, corsRestricted: false, ...(note ? { note } : {}) };
   } catch {
     return {
       worksheets: [],

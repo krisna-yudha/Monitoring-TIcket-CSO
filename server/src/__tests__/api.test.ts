@@ -344,4 +344,77 @@ describe('Express API Auth, RBAC, and Spreadsheet Endpoints', () => {
       .set('Authorization', `Bearer ${adminToken}`);
     expect(dashAfterDel.body.config.panels[0].connectionId).toBeNull();
   });
+
+  it('supports reading sheet 1 and sheet 2 independently via discovery and manual tab name', async () => {
+    const { app } = createTestEnv();
+
+    const adminLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'admin', password: 'admin123' });
+    const adminToken = adminLogin.body.token as string;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/htmlview')) {
+        return new Response(
+          [
+            '<title>ESKAL &amp; MUTASI - Google Sheets</title>',
+            '<ul id="sheet-menu">',
+            '<li id="sheet-button-0"><a href="#">DATABASE ESKAL</a></li>',
+            '<li id="sheet-button-192837465"><a href="#">DATABASE MUTATION</a></li>',
+            '</ul>',
+          ].join(''),
+          { status: 200 },
+        );
+      }
+      if (url.includes('gid=192837465') || url.includes('sheet=DATABASE+MUTATION')) {
+        return new Response(
+          'Timestamp,SITE,Nama CSO,No Tiket\n12/12/2026 09:00:00,Semarang,Petugas Mutasi,MUT-002\n',
+          { status: 200 },
+        );
+      }
+      return new Response(
+        'Timestamp,SITE,Nama CSO,No Tiket\n12/12/2026 08:00:00,Jakarta,Petugas Eskal,ESK-001\n',
+        { status: 200 },
+      );
+    });
+
+    const createSheet = await request(app)
+      .post('/api/spreadsheets')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        url: 'https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit#gid=0',
+      });
+    expect(createSheet.status).toBe(201);
+    const sheetId = createSheet.body.spreadsheet.id as string;
+    const worksheets = createSheet.body.spreadsheet.worksheets as Array<{ id: string; title: string }>;
+    expect(worksheets.map((w) => w.title)).toEqual(['DATABASE ESKAL', 'DATABASE MUTATION']);
+
+    // Also test adding a sheet manually by tab name (no GID)
+    const addByName = await request(app)
+      .post(`/api/spreadsheets/${sheetId}/worksheets`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ mode: 'name', sheetName: 'DATABASE MUTATION' });
+    expect(addByName.status).toBe(201);
+
+    const eskalData = await request(app)
+      .get(`/api/spreadsheets/${sheetId}/data?worksheetId=gid:0&q=&page=1&pageSize=10`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(eskalData.status).toBe(200);
+    expect(eskalData.body.rows[0].cells.col_3).toBe('ESK-001');
+
+    const mutasiGidData = await request(app)
+      .get(`/api/spreadsheets/${sheetId}/data?worksheetId=gid:192837465&q=&page=1&pageSize=10`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(mutasiGidData.status).toBe(200);
+    expect(mutasiGidData.body.rows[0].cells.col_3).toBe('MUT-002');
+
+    const mutasiNameData = await request(app)
+      .get(
+        `/api/spreadsheets/${sheetId}/data?worksheetId=${encodeURIComponent('sheet:DATABASE MUTATION')}&q=&page=1&pageSize=10`,
+      )
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(mutasiNameData.status).toBe(200);
+    expect(mutasiNameData.body.rows[0].cells.col_3).toBe('MUT-002');
+  });
 });

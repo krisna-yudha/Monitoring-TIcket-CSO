@@ -18,7 +18,11 @@ import type {
   SpreadsheetColumn,
   SpreadsheetRow,
 } from '../../types/spreadsheet';
-import { selectSummaryColumnKeys } from '../../utils/dateParser';
+import {
+  isSummaryDateColumn,
+  isSummaryTicketColumn,
+  selectSummaryColumnKeys,
+} from '../../utils/dateParser';
 import { formatDateTime, formatNumber } from '../../utils/formatters';
 import { TicketDetailModal } from './TicketDetailModal';
 
@@ -249,17 +253,33 @@ export function CsoTicketPanel({ target, dateFilter, resetSignal }: CsoTicketPan
                 {summaryColumns.map((col, idx) => {
                   const val = row.cells[col.key] ?? '';
                   const copyId = makeDatasetKey(row.__rowId, col.key);
+                  const isDateCol = isSummaryDateColumn(col, dateColumnKey);
+                  const isTicketCol = isSummaryTicketColumn(
+                    col,
+                    idx,
+                    summaryColumns.length,
+                    isDateCol,
+                  );
                   return (
                     <div key={col.key} className="flex items-center justify-between gap-2 text-xs">
-                      <span className="text-[11px] text-text-secondary">{col.label}</span>
+                      <span
+                        title={col.label}
+                        className="max-w-36 shrink-0 truncate text-[11px] text-text-secondary"
+                      >
+                        {col.label}
+                      </span>
                       <span
                         className={`truncate font-medium ${
-                          idx === 1 ? 'font-mono text-primary' : 'text-text-primary'
+                          isTicketCol
+                            ? 'font-mono text-primary'
+                            : isDateCol
+                              ? 'shrink-0 tabular-nums text-text-primary'
+                              : 'text-text-primary'
                         }`}
                       >
                         {val || '—'}
                       </span>
-                      {idx === 1 && val ? (
+                      {isTicketCol && val ? (
                         <button
                           type="button"
                           onClick={(e) => void handleCopy(e, copyId, val)}
@@ -282,21 +302,36 @@ export function CsoTicketPanel({ target, dateFilter, resetSignal }: CsoTicketPan
 
           {/* Desktop / Tablet 4-Column Compact Table */}
           <div className="hidden w-full overflow-x-auto sm:block">
-            <table className="w-full border-collapse text-left">
+            <table className="w-full table-fixed border-collapse text-left">
               <thead className="border-b border-border bg-slate-50">
                 <tr>
-                  {summaryColumns.map((col, idx) => (
-                    <th
-                      key={col.key}
-                      scope="col"
-                      className={`px-3 py-2 text-[11px] font-semibold tracking-wide text-slate-600 whitespace-nowrap ${
-                        idx === summaryColumns.length - 1 ? 'text-right' : ''
-                      }`}
-                    >
-                      {col.label}
-                    </th>
-                  ))}
-                  <th scope="col" className="w-10 px-2 py-2 text-right text-[11px] text-slate-400">
+                  {summaryColumns.map((col, idx) => {
+                    const isDateCol = isSummaryDateColumn(col, dateColumnKey);
+                    const isTicketCol = isSummaryTicketColumn(
+                      col,
+                      idx,
+                      summaryColumns.length,
+                      isDateCol,
+                    );
+                    const isLast = idx === summaryColumns.length - 1;
+                    return (
+                      <th
+                        key={col.key}
+                        scope="col"
+                        title={col.label}
+                        className={`px-2 py-2 text-[11px] font-semibold tracking-wide text-slate-600 ${
+                          isDateCol
+                            ? 'w-36 whitespace-nowrap'
+                            : isTicketCol
+                              ? 'w-28 whitespace-nowrap'
+                              : ''
+                        } ${isLast ? 'text-right' : ''}`}
+                      >
+                        <span className="block truncate">{col.label}</span>
+                      </th>
+                    );
+                  })}
+                  <th scope="col" className="w-8 px-1.5 py-2 text-right text-[11px] text-slate-400">
                     <span className="sr-only">Detail</span>
                   </th>
                 </tr>
@@ -313,40 +348,49 @@ export function CsoTicketPanel({ target, dateFilter, resetSignal }: CsoTicketPan
                       const val = row.cells[col.key] ?? '';
                       const copyId = makeDatasetKey(row.__rowId, col.key);
                       const isCopied = copiedKey === copyId;
-                      const isTicketCol =
-                        idx === 1 || /\b(id|tiket|ticket|no\.?\s*tiket)\b/i.test(col.label);
+                      const isDateCol = isSummaryDateColumn(col, dateColumnKey);
+                      const isTicketCol = isSummaryTicketColumn(
+                        col,
+                        idx,
+                        summaryColumns.length,
+                        isDateCol,
+                      );
                       const isLast = idx === summaryColumns.length - 1;
 
                       return (
                         <td
                           key={col.key}
-                          className={`px-3 py-2.5 text-xs text-text-primary ${
-                            isLast ? 'text-right tabular-nums whitespace-nowrap' : ''
-                          }`}
+                          className={`px-2 py-2.5 text-xs text-text-primary ${
+                            isDateCol ? 'tabular-nums whitespace-nowrap' : ''
+                          } ${isLast ? 'text-right' : ''}`}
                         >
                           {isTicketCol && val ? (
                             <button
                               type="button"
                               onClick={(e) => void handleCopy(e, copyId, val)}
-                              title="Klik untuk salin nomor tiket"
-                              className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-semibold text-text-primary transition-colors hover:bg-primary/10 hover:text-primary"
+                              title={`${val} — klik untuk salin nomor tiket`}
+                              className="inline-flex max-w-full items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-text-primary transition-colors hover:bg-primary/10 hover:text-primary"
                             >
-                              <span>{val}</span>
+                              <span className="truncate">{val}</span>
                               {isCopied ? (
-                                <Check className="h-3 w-3 text-success" aria-hidden="true" />
+                                <Check className="h-3 w-3 shrink-0 text-success" aria-hidden="true" />
                               ) : (
-                                <Copy className="h-3 w-3 opacity-50" aria-hidden="true" />
+                                <Copy className="h-3 w-3 shrink-0 opacity-50" aria-hidden="true" />
                               )}
                             </button>
+                          ) : isDateCol ? (
+                            <span title={val || undefined}>
+                              {val || <span className="text-slate-300">—</span>}
+                            </span>
                           ) : (
-                            <span className="block max-w-44 truncate">
+                            <span className="block truncate" title={val || undefined}>
                               {val || <span className="text-slate-300">—</span>}
                             </span>
                           )}
                         </td>
                       );
                     })}
-                    <td className="px-2 py-2.5 text-right">
+                    <td className="px-1.5 py-2.5 text-right">
                       <button
                         type="button"
                         onClick={(e) => {

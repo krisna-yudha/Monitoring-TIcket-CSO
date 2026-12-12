@@ -31,6 +31,8 @@ import {
   buildDateTimestampMap,
   detectDateColumnKey,
   inferSlashDateOrder,
+  isSummaryDateColumn,
+  isSummaryTicketColumn,
   parseSpreadsheetDate,
   selectSummaryColumnKeys,
 } from '../../utils/dateParser';
@@ -453,6 +455,17 @@ export function MonitoringPanel({
               </button>
             ) : null}
 
+            {target.worksheet ? (
+              <button
+                type="button"
+                onClick={() => setShowOptions((prev) => !prev)}
+                title={`Sheet aktif: ${target.worksheet.title} — klik untuk ganti sheet / opsi`}
+                className="inline-flex h-7 max-w-36 items-center gap-1 rounded-md border border-amber-200 bg-white px-2 text-[11px] font-medium text-text-secondary hover:bg-amber-100/70 hover:text-text-primary"
+              >
+                <span className="truncate">{target.worksheet.title}</span>
+              </button>
+            ) : null}
+
             <button
               type="button"
               onClick={() => setShowOptions((prev) => !prev)}
@@ -570,6 +583,18 @@ export function MonitoringPanel({
                   </option>
                 ))}
               </select>
+              {target.connection && target.connection.worksheets.length <= 1 ? (
+                <p className="mt-1 text-[10px] leading-snug text-text-secondary">
+                  Baru 1 sheet terdaftar.{' '}
+                  <button
+                    type="button"
+                    onClick={() => navigate('/settings')}
+                    className="font-semibold text-primary hover:underline"
+                  >
+                    Tambah tab ke-2 di Settings
+                  </button>
+                </p>
+              ) : null}
             </div>
 
             <div>
@@ -646,7 +671,12 @@ export function MonitoringPanel({
                     const copyId = makeDatasetKey(row.__rowId, col.key);
                     return (
                       <div key={col.key} className="flex items-start justify-between gap-2 text-xs">
-                        <span className="shrink-0 text-[11px] text-text-secondary">{col.label}:</span>
+                        <span
+                          title={col.label}
+                          className="max-w-36 shrink-0 truncate text-[11px] text-text-secondary"
+                        >
+                          {col.label}:
+                        </span>
                         <button
                           type="button"
                           onClick={(e) => {
@@ -673,15 +703,32 @@ export function MonitoringPanel({
 
             {/* Desktop / Tablet Zebra-Striped Monitoring Table (>=640px) */}
             <div className="hidden w-full overflow-x-auto sm:block">
-              <table className="w-full border-collapse text-left">
+              <table
+                className={`w-full border-collapse text-left ${
+                  columnDisplayMode === 'summary' || columns.length <= 4 ? 'table-fixed' : ''
+                }`}
+              >
                 <thead className="border-b border-border bg-slate-50/90">
                   <tr>
                     {visibleColumns.map((col, idx) => {
                       const isSorted = activeSort?.key === col.key;
+                      const isCompactSummary =
+                        columnDisplayMode === 'summary' || columns.length <= 4;
+                      const isDateCol = isSummaryDateColumn(col, detectedDateColumnKey);
+                      const isTicketCol = isSummaryTicketColumn(
+                        col,
+                        idx,
+                        visibleColumns.length,
+                        isDateCol,
+                      );
+                      const isLastRightAligned =
+                        idx === visibleColumns.length - 1 && visibleColumns.length <= 4;
+
                       return (
                         <th
                           key={col.key}
                           scope="col"
+                          title={col.label}
                           aria-sort={
                             isSorted
                               ? activeSort?.direction === 'asc'
@@ -689,32 +736,38 @@ export function MonitoringPanel({
                                 : 'descending'
                               : 'none'
                           }
-                          className={`px-3 py-2 text-[11px] font-semibold tracking-wide text-slate-600 whitespace-nowrap ${
-                            idx === visibleColumns.length - 1 && visibleColumns.length <= 4
-                              ? 'text-right'
-                              : ''
-                          }`}
+                          className={`${isCompactSummary ? 'px-2' : 'px-3'} py-2 text-[11px] font-semibold tracking-wide text-slate-600 ${
+                            isCompactSummary
+                              ? isDateCol
+                                ? 'w-40 whitespace-nowrap'
+                                : isTicketCol
+                                  ? 'w-28 whitespace-nowrap'
+                                  : ''
+                              : 'whitespace-nowrap'
+                          } ${isLastRightAligned ? 'text-right' : ''}`}
                         >
                           <button
                             type="button"
                             onClick={() => handleToggleSort(col.key)}
-                            className="inline-flex items-center gap-1 rounded hover:text-text-primary"
+                            className={`inline-flex max-w-full items-center gap-1 rounded hover:text-text-primary ${
+                              isLastRightAligned ? 'justify-end' : ''
+                            }`}
                           >
-                            <span>{col.label}</span>
+                            <span className="truncate">{col.label}</span>
                             {isSorted ? (
                               activeSort?.direction === 'asc' ? (
-                                <ArrowUp className="h-3 w-3 text-primary" aria-hidden="true" />
+                                <ArrowUp className="h-3 w-3 shrink-0 text-primary" aria-hidden="true" />
                               ) : (
-                                <ArrowDown className="h-3 w-3 text-primary" aria-hidden="true" />
+                                <ArrowDown className="h-3 w-3 shrink-0 text-primary" aria-hidden="true" />
                               )
                             ) : (
-                              <ArrowUpDown className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                              <ArrowUpDown className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
                             )}
                           </button>
                         </th>
                       );
                     })}
-                    <th scope="col" className="w-8 px-2 py-2">
+                    <th scope="col" className="w-8 px-1.5 py-2">
                       <span className="sr-only">Detail</span>
                     </th>
                   </tr>
@@ -731,15 +784,24 @@ export function MonitoringPanel({
                         const val = row.cells[col.key] ?? '';
                         const copyId = makeDatasetKey(row.__rowId, col.key);
                         const isCopied = copiedKey === copyId;
+                        const isCompactSummary =
+                          columnDisplayMode === 'summary' || columns.length <= 4;
+                        const isDateCol = isSummaryDateColumn(col, detectedDateColumnKey);
+                        const isTicketCol = isSummaryTicketColumn(
+                          col,
+                          idx,
+                          visibleColumns.length,
+                          isDateCol,
+                        );
                         const isLastRightAligned =
                           idx === visibleColumns.length - 1 && visibleColumns.length <= 4;
 
                         return (
                           <td
                             key={col.key}
-                            className={`px-3 py-2 text-xs text-text-primary ${
-                              isLastRightAligned ? 'text-right tabular-nums' : ''
-                            }`}
+                            className={`${isCompactSummary ? 'px-2' : 'px-3'} py-2 text-xs text-text-primary ${
+                              isDateCol ? 'tabular-nums whitespace-nowrap' : ''
+                            } ${isLastRightAligned ? 'text-right tabular-nums' : ''}`}
                           >
                             {val ? (
                               <button
@@ -749,11 +811,15 @@ export function MonitoringPanel({
                                   void handleCopyCell(copyId, val);
                                 }}
                                 title={`${val} (klik untuk salin)`}
-                                className={`group inline-flex max-w-48 items-center gap-1 truncate rounded px-0.5 text-left transition-colors hover:text-primary ${
-                                  idx === 1 ? 'font-mono font-medium' : ''
+                                className={`group inline-flex ${
+                                  isCompactSummary ? 'max-w-full' : 'max-w-48'
+                                } items-center gap-1 truncate rounded px-0.5 text-left transition-colors hover:text-primary ${
+                                  isTicketCol ? 'font-mono font-medium' : ''
                                 } ${isLastRightAligned ? 'justify-end' : ''}`}
                               >
-                                <span className="truncate">{val}</span>
+                                <span className={isDateCol ? 'whitespace-nowrap' : 'truncate'}>
+                                  {val}
+                                </span>
                                 {isCopied ? (
                                   <Check className="h-3 w-3 shrink-0 text-success" aria-hidden="true" />
                                 ) : (
@@ -769,7 +835,7 @@ export function MonitoringPanel({
                           </td>
                         );
                       })}
-                      <td className="px-2 py-2 text-right">
+                      <td className="px-1.5 py-2 text-right">
                         <button
                           type="button"
                           onClick={(e) => {

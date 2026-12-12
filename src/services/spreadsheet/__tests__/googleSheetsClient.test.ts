@@ -89,4 +89,28 @@ describe('googleSheetsClient', () => {
       corsSuspected: true,
     });
   });
+
+  it('extracts multi-tab worksheets regardless of property order or sheet-menu HTML', () => {
+    const html = `
+      <html>
+        <head><title>MONITORING - Google Sheets</title></head>
+        <body>
+          <ul id="sheet-menu">
+            <li id="sheet-button-0"><a href="#">DATABASE ESKAL</a></li>
+            <li id="sheet-button-192837465"><a href="#"><span>DATABASE MUTATION</span></a></li>
+          </ul>
+          <script>
+            items.push({gid: 0, pageUrl: "...", name: "DATABASE ESKAL"});
+          </script>
+        </body>
+      </html>
+    `;
+
+    const meta = extractMetadataFromHtmlView(html);
+    expect(meta.title).toBe('MONITORING');
+    expect(meta.worksheets).toEqual([
+      { id: 'gid:0', gid: '0', title: 'DATABASE ESKAL', source: 'discovered' },
+      { id: 'gid:192837465', gid: '192837465', title: 'DATABASE MUTATION', source: 'discovered' },
+    ]);
+  });
 });

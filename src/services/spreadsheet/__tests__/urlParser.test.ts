@@ -77,5 +77,8 @@ describe('urlParser', () => {
     expect(buildCsvUrl({ spreadsheetId: id, gid: '55', mode: 'gviz' })).toBe(
       `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out%3Acsv&gid=55`,
     );
+    expect(buildCsvUrl({ spreadsheetId: id, sheetName: 'DATABASE MUTATION', mode: 'export' })).toBe(
+      `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out%3Acsv&sheet=DATABASE+MUTATION`,
+    );
   });
 });

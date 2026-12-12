@@ -4,6 +4,8 @@ import {
   buildDateTimestampMap,
   detectDateColumnKey,
   inferSlashDateOrder,
+  isSummaryDateColumn,
+  isSummaryTicketColumn,
   parseSpreadsheetDate,
   selectSummaryColumnKeys,
 } from '../dateParser';
@@ -89,5 +91,31 @@ describe('dateParser', () => {
     expect(parseSpreadsheetDate('2026-02-30 12:00:00', 'mdy')).toBeNull();
     expect(parseSpreadsheetDate('31-02-2026', 'dmy')).toBeNull();
     expect(parseSpreadsheetDate('11/30/2026 25:00:00', 'mdy')).toBeNull();
+  });
+
+  it('prefers concise site/status before long jenis columns and classifies summary columns', () => {
+    const columns: SpreadsheetColumn[] = [
+      { key: 'col_0', label: 'Timestamp', rawLabel: 'Timestamp', index: 0, isUnnamed: false },
+      { key: 'col_1', label: 'Nama CSO', rawLabel: 'Nama CSO', index: 1, isUnnamed: false },
+      { key: 'col_2', label: 'ID Tiket', rawLabel: 'ID Tiket', index: 2, isUnnamed: false },
+      {
+        key: 'col_3',
+        label: 'JENIS TIKET & JENIS KOMPLAIN YANG SESUAI',
+        rawLabel: 'JENIS TIKET & JENIS KOMPLAIN YANG SESUAI',
+        index: 3,
+        isUnnamed: false,
+      },
+      { key: 'col_4', label: 'SITE', rawLabel: 'SITE', index: 4, isUnnamed: false },
+    ];
+
+    expect(selectSummaryColumnKeys(columns, 'col_0')).toEqual([
+      'col_1',
+      'col_2',
+      'col_4',
+      'col_0',
+    ]);
+    expect(isSummaryDateColumn(columns[0], 'col_0')).toBe(true);
+    expect(isSummaryTicketColumn(columns[2], 1, 4, false)).toBe(true);
+    expect(isSummaryTicketColumn(columns[0], 3, 4, true)).toBe(false);
   });
 });

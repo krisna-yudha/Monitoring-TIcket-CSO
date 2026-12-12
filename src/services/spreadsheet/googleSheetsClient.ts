@@ -132,18 +132,45 @@ export function extractMetadataFromHtmlView(html: string): {
 
   const worksheets: WorksheetTab[] = [];
   const seenGids = new Set<string>();
-  const itemPattern =
-    /items\.push\(\{name:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')[^}]*?gid:\s*(?:"(-?\d+)"|'(-?\d+)')/g;
+  const itemsBlockPattern =
+    /items\.push\(\{((?:[^"'{}]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*)\}\)/g;
 
   let match: RegExpExecArray | null;
-  while ((match = itemPattern.exec(html)) !== null) {
-    const rawName = match[1] ?? match[2] ?? '';
-    const gid = match[3] ?? match[4] ?? '';
+  while ((match = itemsBlockPattern.exec(html)) !== null) {
+    const block = match[1] ?? '';
+    const nameMatch =
+      /(?:^|[,{\s])["']?name["']?\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')/.exec(block);
+    const gidMatch =
+      /(?:^|[,{\s])["']?gid["']?\s*:\s*(?:"(-?\d+)"|'(-?\d+)'|(-?\d+)(?=\s*[,}\]]|$))/.exec(
+        block,
+      );
+    const gid = gidMatch?.[1] ?? gidMatch?.[2] ?? gidMatch?.[3] ?? '';
     if (!gid || seenGids.has(gid)) {
       continue;
     }
     seenGids.add(gid);
+    const rawName = nameMatch?.[1] ?? nameMatch?.[2] ?? '';
     const decodedName = decodeHtmlEntities(decodeJsStringEscapes(rawName)).trim();
+    worksheets.push({
+      id: `gid:${gid}`,
+      gid,
+      title: decodedName || `Sheet (GID ${gid})`,
+      source: 'discovered',
+    });
+  }
+
+  const sheetButtonPattern =
+    /<li\b[^>]*\bid=["']sheet-button-(-?\d+)["'][^>]*>([\s\S]*?)<\/li>/gi;
+  while ((match = sheetButtonPattern.exec(html)) !== null) {
+    const gid = match[1] ?? '';
+    if (!gid || seenGids.has(gid)) {
+      continue;
+    }
+    seenGids.add(gid);
+    const liBody = match[2] ?? '';
+    const anchorMatch = /<a\b[^>]*>([\s\S]*?)<\/a>/i.exec(liBody);
+    const rawLabel = (anchorMatch?.[1] ?? liBody).replace(/<[^>]*>/g, ' ');
+    const decodedName = decodeHtmlEntities(rawLabel).replace(/\s+/g, ' ').trim();
     worksheets.push({
       id: `gid:${gid}`,
       gid,
