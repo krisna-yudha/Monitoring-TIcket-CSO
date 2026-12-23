@@ -72,6 +72,21 @@ export interface ResolvedPanelTarget {
   isLoading: boolean;
 }
 
+export interface BatchConnectItemResult {
+  url: string;
+  ok: boolean;
+  connection?: SpreadsheetConnection;
+  worksheetId?: string;
+  recordCount?: number;
+  error?: SpreadsheetErrorDetails;
+}
+
+export interface BatchConnectResult {
+  results: BatchConnectItemResult[];
+  successCount: number;
+  failureCount: number;
+}
+
 export function makeDatasetKey(connectionId: string, worksheetId: string): string {
   return `${connectionId}::${worksheetId}`;
 }
@@ -111,6 +126,10 @@ interface SpreadsheetContextValue {
     },
   ) => Promise<ServerWorksheetDataResponse>;
   connectSpreadsheet: (url: string, options?: { syncIntervalSeconds?: number }) => Promise<boolean>;
+  connectMultipleSpreadsheets: (
+    urls: string[],
+    options?: { syncIntervalSeconds?: number; assignToDualPanels?: boolean },
+  ) => Promise<BatchConnectResult>;
   selectConnection: (connectionId: string) => void;
   syncConnectionNow: (
     connectionId?: string,
@@ -645,17 +664,20 @@ export function SpreadsheetProvider({
     [appendSyncLog, currentUser?.role, injectedDataSource, isBackendMode, showToast],
   );
 
-  const connectSpreadsheet = useCallback(
-    async (url: string, options?: { syncIntervalSeconds?: number }): Promise<boolean> => {
-      setIsConnecting(true);
-      setConnectError(null);
-
+  const connectSingleInternal = useCallback(
+    async (
+      url: string,
+      interval: number,
+    ): Promise<
+      | {
+          ok: true;
+          connection: SpreadsheetConnection;
+          worksheetId: string;
+          recordCount: number;
+        }
+      | { ok: false; error: SpreadsheetErrorDetails }
+    > => {
       try {
-        const interval = Math.max(
-          5,
-          options?.syncIntervalSeconds ?? settingsRef.current.defaultSyncIntervalSeconds,
-        );
-
         if (isBackendMode) {
           const res = await apiClient.connectSpreadsheet({
             url,
@@ -665,21 +687,19 @@ export function SpreadsheetProvider({
           });
 
           const conn = res.spreadsheet;
-          setConnections((prev) => {
-            const others = prev.filter((item) => item.id !== conn.id);
-            return [conn, ...others];
-          });
+          const nextConns = [
+            conn,
+            ...connectionsRef.current.filter((item) => item.id !== conn.id),
+          ];
+          connectionsRef.current = nextConns;
+          setConnections(nextConns);
           setActiveConnectionId(conn.id);
-          const logsRes = await apiClient.listSyncLogs(50);
-          setSyncLogs(logsRes.logs);
-          setSyncRevision((r) => r + 1);
-
-          showToast({
-            title: 'Google Spreadsheet terhubung',
-            description: `${conn.title} (${conn.lastRecordCount} baris).`,
-            tone: 'success',
-          });
-          return true;
+          return {
+            ok: true,
+            connection: conn,
+            worksheetId: conn.activeWorksheetId,
+            recordCount: conn.lastRecordCount,
+          };
         }
 
         const result = await injectedDataSource!.connectSpreadsheet({
@@ -713,10 +733,12 @@ export function SpreadsheetProvider({
             (w) => w.id === finalConnection.activeWorksheetId,
           ) ?? finalConnection.worksheets[0];
 
-        setConnections((prev) => {
-          const others = prev.filter((item) => item.id !== finalConnection.id);
-          return [finalConnection, ...others];
-        });
+        const nextConns = [
+          finalConnection,
+          ...connectionsRef.current.filter((item) => item.id !== finalConnection.id),
+        ];
+        connectionsRef.current = nextConns;
+        setConnections(nextConns);
 
         const initialKey = makeDatasetKey(
           finalConnection.id,
@@ -735,7 +757,6 @@ export function SpreadsheetProvider({
 
         hydratedKeysRef.current.add(initialKey);
         setActiveConnectionId(finalConnection.id);
-        setSyncRevision((r) => r + 1);
 
         appendSyncLog({
           connectionId: finalConnection.id,
@@ -748,26 +769,231 @@ export function SpreadsheetProvider({
           synchronizedAt: finalConnection.lastSyncedAt ?? new Date().toISOString(),
         });
 
+        return {
+          ok: true,
+          connection: finalConnection,
+          worksheetId: finalConnection.activeWorksheetId,
+          recordCount: result.data.rawRowCount,
+        };
+      } catch (error) {
+        return { ok: false, error: toStructuredError(error) };
+      }
+    },
+    [appendSyncLog, injectedDataSource, isBackendMode],
+  );
+
+  const connectSpreadsheet = useCallback(
+    async (url: string, options?: { syncIntervalSeconds?: number }): Promise<boolean> => {
+      setIsConnecting(true);
+      setConnectError(null);
+
+      try {
+        const interval = Math.max(
+          5,
+          options?.syncIntervalSeconds ?? settingsRef.current.defaultSyncIntervalSeconds,
+        );
+        const outcome = await connectSingleInternal(url, interval);
+        if (!outcome.ok) {
+          setConnectError(outcome.error);
+          showToast({
+            title: 'Koneksi gagal',
+            description: outcome.error.message,
+            tone: 'error',
+          });
+          return false;
+        }
+
+        if (isBackendMode) {
+          try {
+            const logsRes = await apiClient.listSyncLogs(50);
+            setSyncLogs(logsRes.logs);
+          } catch {
+            // Keep UI responsive even if sync log refresh transiently fails.
+          }
+        }
+
+        setSyncRevision((r) => r + 1);
         showToast({
           title: 'Google Spreadsheet terhubung',
-          description: `${finalConnection.title} (${result.data.rawRowCount} baris).`,
+          description: `${outcome.connection.title} (${outcome.recordCount} baris).`,
           tone: 'success',
         });
         return true;
-      } catch (error) {
-        const structured = toStructuredError(error);
-        setConnectError(structured);
-        showToast({
-          title: 'Koneksi gagal',
-          description: structured.message,
-          tone: 'error',
-        });
-        return false;
       } finally {
         setIsConnecting(false);
       }
     },
-    [appendSyncLog, currentUser?.role, injectedDataSource, isBackendMode, showToast],
+    [connectSingleInternal, isBackendMode, showToast],
+  );
+
+  const connectMultipleSpreadsheets = useCallback(
+    async (
+      rawUrls: string[],
+      options?: { syncIntervalSeconds?: number; assignToDualPanels?: boolean },
+    ): Promise<BatchConnectResult> => {
+      const cleanedUrls: string[] = [];
+      const seenNormalized = new Set<string>();
+      for (const raw of rawUrls) {
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        if (!seenNormalized.has(trimmed)) {
+          seenNormalized.add(trimmed);
+          cleanedUrls.push(trimmed);
+        }
+      }
+
+      if (cleanedUrls.length === 0) {
+        const emptyErr: SpreadsheetErrorDetails = {
+          code: 'INVALID_URL',
+          message: 'Masukkan minimal 1 URL Google Spreadsheet yang valid.',
+          details: 'Tempel tautan Google Spreadsheet pada kolom Link 1 atau Link 2.',
+          corsSuspected: false,
+          retryable: false,
+          timestamp: new Date().toISOString(),
+        };
+        setConnectError(emptyErr);
+        return { results: [], successCount: 0, failureCount: 0 };
+      }
+
+      setIsConnecting(true);
+      setConnectError(null);
+
+      try {
+        const interval = Math.max(
+          5,
+          options?.syncIntervalSeconds ?? settingsRef.current.defaultSyncIntervalSeconds,
+        );
+
+        const results: BatchConnectItemResult[] = [];
+        const succeededTargets: Array<{
+          connection: SpreadsheetConnection;
+          worksheetId: string;
+        }> = [];
+
+        for (const url of cleanedUrls) {
+          const outcome = await connectSingleInternal(url, interval);
+          if (outcome.ok) {
+            results.push({
+              url,
+              ok: true,
+              connection: outcome.connection,
+              worksheetId: outcome.worksheetId,
+              recordCount: outcome.recordCount,
+            });
+            succeededTargets.push({
+              connection: outcome.connection,
+              worksheetId: outcome.worksheetId,
+            });
+          } else {
+            results.push({
+              url,
+              ok: false,
+              error: outcome.error,
+            });
+          }
+        }
+
+        const successCount = succeededTargets.length;
+        const failureCount = results.length - successCount;
+
+        if (successCount > 0) {
+          const latestById = new Map<string, SpreadsheetConnection>();
+          const orderedIds: string[] = [];
+          for (const target of succeededTargets) {
+            latestById.set(target.connection.id, target.connection);
+            if (!orderedIds.includes(target.connection.id)) {
+              orderedIds.push(target.connection.id);
+            }
+          }
+          const batchConns = orderedIds
+            .map((id) => latestById.get(id))
+            .filter((c): c is SpreadsheetConnection => Boolean(c));
+          const otherConns = connectionsRef.current.filter((c) => !latestById.has(c.id));
+          const nextConns = [...batchConns, ...otherConns];
+          connectionsRef.current = nextConns;
+          setConnections(nextConns);
+          setActiveConnectionId(succeededTargets[0].connection.id);
+
+          if (options?.assignToDualPanels && succeededTargets.length >= 2) {
+            const prevDash = dashboardConfigRef.current;
+            const nextDash: DashboardMonitoringConfig = {
+              ...prevDash,
+              layoutMode: 'split',
+              panels: [
+                {
+                  ...prevDash.panels[0],
+                  id: 'left',
+                  connectionId: succeededTargets[0].connection.id,
+                  worksheetId: succeededTargets[0].worksheetId,
+                },
+                {
+                  ...prevDash.panels[1],
+                  id: 'right',
+                  connectionId: succeededTargets[1].connection.id,
+                  worksheetId: succeededTargets[1].worksheetId,
+                },
+              ],
+            };
+            setDashboardConfig(nextDash);
+            if (isBackendMode && currentUser?.role === 'admin') {
+              try {
+                const dashRes = await apiClient.saveDashboardConfig(nextDash);
+                setDashboardConfig(dashRes.config);
+              } catch {
+                // Keep local state update if save fails transiently.
+              }
+            }
+          }
+
+          if (isBackendMode) {
+            try {
+              const logsRes = await apiClient.listSyncLogs(50);
+              setSyncLogs(logsRes.logs);
+            } catch {
+              // Keep UI responsive even if sync log refresh transiently fails.
+            }
+          }
+
+          setSyncRevision((r) => r + 1);
+        }
+
+        const firstFailure = results.find((r) => !r.ok && r.error)?.error ?? null;
+        if (firstFailure) {
+          setConnectError(firstFailure);
+        }
+
+        if (failureCount === 0) {
+          showToast({
+            title:
+              successCount === 1
+                ? 'Google Spreadsheet terhubung'
+                : `${successCount} link spreadsheet terhubung`,
+            description: results
+              .filter((r) => r.ok && r.connection)
+              .map((r) => r.connection!.title)
+              .join(' • '),
+            tone: 'success',
+          });
+        } else if (successCount > 0) {
+          showToast({
+            title: `${successCount} link terhubung, ${failureCount} link gagal`,
+            description: firstFailure?.message,
+            tone: 'warning',
+          });
+        } else {
+          showToast({
+            title: 'Semua koneksi gagal',
+            description: firstFailure?.message ?? 'Periksa kembali URL Google Spreadsheet.',
+            tone: 'error',
+          });
+        }
+
+        return { results, successCount, failureCount };
+      } finally {
+        setIsConnecting(false);
+      }
+    },
+    [connectSingleInternal, currentUser?.role, isBackendMode, showToast],
   );
 
   const selectConnection = useCallback((connectionId: string) => {
@@ -1412,6 +1638,7 @@ export function SpreadsheetProvider({
       resolvePanelTarget,
       queryServerData,
       connectSpreadsheet,
+      connectMultipleSpreadsheets,
       selectConnection,
       syncConnectionNow,
       syncWorksheet,
@@ -1449,6 +1676,7 @@ export function SpreadsheetProvider({
       resolvePanelTarget,
       queryServerData,
       connectSpreadsheet,
+      connectMultipleSpreadsheets,
       selectConnection,
       syncConnectionNow,
       syncWorksheet,

@@ -25,8 +25,53 @@ function createMockDataSource() {
 
   const dataSource: SpreadsheetDataSource = {
     mode: 'direct-csv',
-    async connectSpreadsheet() {
+    async connectSpreadsheet({ url }) {
       const now = new Date().toISOString();
+      if (url.includes('999999999999999999999')) {
+        throw new SpreadsheetClientError({
+          code: 'SPREADSHEET_INACCESSIBLE',
+          message: 'Spreadsheet #2 bersifat privat',
+          details: 'Setel berbagi ke Anyone with the link -> Viewer.',
+          corsSuspected: true,
+          httpStatus: 403,
+        });
+      }
+      if (url.includes('222222222222222222222')) {
+        return {
+          connection: {
+            id: 'conn_test_2',
+            spreadsheetId: '222222222222222222222',
+            isPublished: false,
+            title: 'Eskalasi Site Jakarta',
+            originalUrl:
+              'https://docs.google.com/spreadsheets/d/222222222222222222222/edit#gid=0',
+            activeWorksheetId: 'gid:0',
+            worksheets: [{ id: 'gid:0', gid: '0', title: 'Form Responses 1', source: 'url' }],
+            syncIntervalSeconds: 15,
+            autoSyncEnabled: true,
+            status: 'connected',
+            lastSyncedAt: now,
+            lastAttemptAt: now,
+            lastRecordCount: 1,
+            lastError: null,
+            metadataCorsRestricted: false,
+            createdAt: now,
+            updatedAt: now,
+          },
+          data: {
+            columns: [
+              { key: 'col_0', label: 'Nama CSO', rawLabel: 'Nama CSO', index: 0, isUnnamed: false },
+              { key: 'col_1', label: 'No Tiket', rawLabel: 'No Tiket', index: 1, isUnnamed: false },
+            ],
+            rows: [{ __rowId: 'row_jkt_1', __rowNumber: 1, cells: { col_0: 'JakartaAgent', col_1: 'JKT-001' } }],
+            warnings: [],
+            rawRowCount: 1,
+          },
+          sourceUrl: 'https://docs.google.com/spreadsheets/d/222222222222222222222/export?format=csv&gid=0',
+          usedFallback: false,
+          durationMs: 22,
+        };
+      }
       return {
         connection: {
           id: 'conn_test_1',
@@ -66,7 +111,7 @@ function createMockDataSource() {
         durationMs: 25,
       };
     },
-    async fetchWorksheetData({ worksheet }) {
+    async fetchWorksheetData({ connection, worksheet }) {
       syncCount += 1;
       if (failNextFetch) {
         throw new SpreadsheetClientError({
@@ -76,6 +121,22 @@ function createMockDataSource() {
           corsSuspected: true,
           retryable: true,
         });
+      }
+      if (connection.spreadsheetId === '222222222222222222222') {
+        return {
+          data: {
+            columns: [
+              { key: 'col_0', label: 'Nama CSO', rawLabel: 'Nama CSO', index: 0, isUnnamed: false },
+              { key: 'col_1', label: 'No Tiket', rawLabel: 'No Tiket', index: 1, isUnnamed: false },
+            ],
+            rows: [{ __rowId: 'row_jkt_1', __rowNumber: 1, cells: { col_0: 'JakartaAgent', col_1: 'JKT-001' } }],
+            warnings: [],
+            rawRowCount: 1,
+          },
+          sourceUrl: 'https://docs.google.com/spreadsheets/d/222222222222222222222/export?format=csv&gid=0',
+          usedFallback: false,
+          durationMs: 18,
+        };
       }
       if (worksheet.gid === '99') {
         return {
@@ -282,6 +343,69 @@ describe('Application Integration Flows', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Reset$/i }));
     await waitFor(() => {
       expect(screen.getAllByText('Alexandra').length).toBeGreaterThan(0);
+    });
+  });
+
+  it('connects 2 spreadsheet links at once via Multiple Connect and handles partial failures cleanly', async () => {
+    const mock = createMockDataSource();
+    renderWithRouter('/integrations', mock.dataSource);
+
+    // Switch to Multiple Connect mode
+    fireEvent.click(screen.getByRole('button', { name: /Multiple Connect/i }));
+
+    const link1 = screen.getByLabelText(/URL Google Spreadsheet #1/i);
+    const link2 = screen.getByLabelText(/URL Google Spreadsheet #2/i);
+
+    // First test partial failure: Link #1 succeeds, Link #2 fails
+    fireEvent.change(link1, {
+      target: {
+        value:
+          'https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit#gid=0',
+      },
+    });
+    fireEvent.change(link2, {
+      target: {
+        value:
+          'https://docs.google.com/spreadsheets/d/999999999999999999999/edit#gid=0',
+      },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Connect 2 Link/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Daftar Koneksi Tersimpan \(1\)/i)).toBeInTheDocument();
+      expect(screen.getAllByText(/Spreadsheet #2 bersifat privat/i).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/1 link berhasil terhubung/i).length).toBeGreaterThan(0);
+    });
+
+    // Now replace failed Link #1 slot (now containing the failed URL) and add Link #2
+    fireEvent.change(screen.getByLabelText(/URL Google Spreadsheet #1/i), {
+      target: {
+        value:
+          'https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit#gid=0',
+      },
+    });
+    fireEvent.change(screen.getByLabelText(/URL Google Spreadsheet #2/i), {
+      target: {
+        value:
+          'https://docs.google.com/spreadsheets/d/222222222222222222222/edit#gid=0',
+      },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Connect 2 Link/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Daftar Koneksi Tersimpan \(2\)/i)).toBeInTheDocument();
+      expect(screen.getAllByText('Eskalasi Site Jakarta').length).toBeGreaterThan(0);
+    });
+
+    // Verify Dashboard assigns Link #1 -> Left Panel and Link #2 -> Right Panel
+    const dashLinks = screen.getAllByRole('link', { name: /Dashboard/i });
+    fireEvent.click(dashLinks[0]);
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Alexandra').length).toBeGreaterThan(0);
+      expect(screen.getAllByText('JakartaAgent').length).toBeGreaterThan(0);
     });
   });
 });
