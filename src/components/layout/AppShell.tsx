@@ -97,16 +97,20 @@ export function AppShell({ children }: { children: ReactNode }) {
           sidebarCollapsed ? 'lg:w-19' : 'lg:w-64'
         }`}
       >
-        <div className="flex h-16 items-center justify-between border-b border-border px-4">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-white p-1 shadow-xs">
-              <img
-                src="/iconnet_logo.png"
-                alt="Logo aplikasi"
-                className="h-full w-full object-contain"
-              />
-            </div>
-            {!sidebarCollapsed ? (
+        <div
+          className={`flex h-16 items-center border-b border-border ${
+            sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-4'
+          }`}
+        >
+          {!sidebarCollapsed ? (
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-white p-1 shadow-xs">
+                <img
+                  src="/iconnet_logo.png"
+                  alt="Logo aplikasi"
+                  className="h-full w-full object-contain"
+                />
+              </div>
               <div className="min-w-0">
                 <p className="truncate text-sm font-bold tracking-tight text-text-primary">
                   Monitoring Ticket
@@ -115,17 +119,19 @@ export function AppShell({ children }: { children: ReactNode }) {
                   Contact Center Iconnet
                 </p>
               </div>
-            ) : null}
-          </div>
+            </div>
+          ) : null}
           <button
             type="button"
             onClick={() => setSidebarCollapsed((prev) => !prev)}
             aria-label={sidebarCollapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'}
             title={sidebarCollapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'}
-            className="rounded-lg p-1.5 text-text-secondary transition-colors hover:bg-slate-100 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-primary"
+            className={`inline-flex shrink-0 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-slate-100 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-primary ${
+              sidebarCollapsed ? 'h-10 w-10' : 'p-1.5'
+            }`}
           >
             {sidebarCollapsed ? (
-              <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+              <PanelLeftOpen className="h-4.5 w-4.5" aria-hidden="true" />
             ) : (
               <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
             )}

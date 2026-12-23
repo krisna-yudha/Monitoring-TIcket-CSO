@@ -183,6 +183,13 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       expect(screen.queryByText(/1\. Upload & Eliminasi/i)).not.toBeInTheDocument();
     });
 
+    // Collapse & expand sidebar cleanly without overlap
+    fireEvent.click(screen.getByRole('button', { name: /Ciutkan sidebar/i }));
+    expect(screen.getByRole('button', { name: /Perluas sidebar/i })).toBeInTheDocument();
+    expect(screen.queryByText(/^Menu CX$/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Perluas sidebar/i }));
+    expect(screen.getAllByText(/^Menu CX$/i).length).toBeGreaterThan(0);
+
     // Switch Donut Chart mode between Status Alur & Kesesuaian
     fireEvent.click(screen.getByRole('button', { name: /^Kesesuaian$/i }));
     expect(screen.getByText('Belum Terkonfirmasi')).toBeInTheDocument();
