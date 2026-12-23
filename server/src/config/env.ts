@@ -19,6 +19,7 @@ export interface ServerConfig {
   tokenTtlHours: number;
   seedAdminPassword: string;
   seedCsoPassword: string;
+  seedAgentPassword: string;
   syncCacheTtlMs: number;
   schedulerEnabled: boolean;
 }
@@ -48,6 +49,7 @@ export function loadServerConfig(): ServerConfig {
     tokenTtlHours: Math.max(1, Number(process.env.TOKEN_TTL_HOURS ?? 12)),
     seedAdminPassword: process.env.SEED_ADMIN_PASSWORD?.trim() || 'admin123',
     seedCsoPassword: process.env.SEED_CSO_PASSWORD?.trim() || 'cso123',
+    seedAgentPassword: process.env.SEED_AGENT_PASSWORD?.trim() || 'agent123',
     syncCacheTtlMs: Math.max(1000, Number(process.env.SYNC_CACHE_TTL_MS ?? 10000)),
     schedulerEnabled: process.env.SCHEDULER_ENABLED !== 'false',
   };

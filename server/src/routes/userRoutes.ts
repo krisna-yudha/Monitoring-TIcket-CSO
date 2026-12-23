@@ -9,6 +9,25 @@ import type { UserRepository } from '../repositories/userRepository.js';
 import type { UserRole } from '../types/domain.js';
 
 const VALID_USERNAME_RE = /^[a-zA-Z0-9._-]{3,50}$/;
+const DEFAULT_AGENT_SUB_ROLE = 'Agent Customer Experience';
+
+function isValidRole(value: unknown): value is UserRole {
+  return value === 'admin' || value === 'cso' || value === 'agent';
+}
+
+function parseSubRoleInput(raw: unknown): { ok: true; value: string | null } | { ok: false } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length > 120) {
+    return { ok: false };
+  }
+  return { ok: true, value: trimmed || null };
+}
 
 export function createUserRoutes(userRepo: UserRepository, config: ServerConfig): Router {
   const router = Router();
@@ -32,19 +51,21 @@ export function createUserRoutes(userRepo: UserRepository, config: ServerConfig)
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
       const rawRole = req.body?.role;
       const role: UserRole | null =
-        rawRole === 'admin' || rawRole === 'cso' || rawRole === undefined
-          ? (rawRole ?? 'cso')
-          : null;
+        rawRole === undefined ? 'cso' : isValidRole(rawRole) ? rawRole : null;
+      const parsedSubRole = parseSubRoleInput(req.body?.subRole);
 
-      if (!name || !username || password.length < 4 || !role) {
+      if (!name || !username || password.length < 4 || !role || !parsedSubRole.ok) {
         res.status(400).json({
           error: {
             code: 'VALIDATION_ERROR',
-            message: 'Nama, username, role valid, dan password (min. 4 karakter) wajib diisi.',
+            message: 'Nama, username, role valid, sub role (maks. 120 karakter), dan password (min. 4 karakter) wajib diisi dengan benar.',
           },
         });
         return;
       }
+
+      const subRole =
+        role === 'agent' ? parsedSubRole.value ?? DEFAULT_AGENT_SUB_ROLE : parsedSubRole.value;
 
       if (!VALID_USERNAME_RE.test(username)) {
         res.status(400).json({
@@ -67,7 +88,7 @@ export function createUserRoutes(userRepo: UserRepository, config: ServerConfig)
         return;
       }
 
-      const user = await userRepo.createUser({ name, username, password, role });
+      const user = await userRepo.createUser({ name, username, password, role, subRole });
       res.status(201).json({ user });
     } catch (err) {
       next(err);
@@ -77,7 +98,13 @@ export function createUserRoutes(userRepo: UserRepository, config: ServerConfig)
   router.patch('/:id', async (req: AuthenticatedRequest, res, next) => {
     try {
       const id = String(req.params.id ?? '');
-      const updates: { name?: string; role?: UserRole; isActive?: boolean; password?: string } = {};
+      const updates: {
+        name?: string;
+        role?: UserRole;
+        subRole?: string | null;
+        isActive?: boolean;
+        password?: string;
+      } = {};
       if (req.body?.name !== undefined) {
         const trimmedName = typeof req.body.name === 'string' ? req.body.name.trim() : '';
         if (!trimmedName) {
@@ -89,13 +116,26 @@ export function createUserRoutes(userRepo: UserRepository, config: ServerConfig)
         updates.name = trimmedName;
       }
       if (req.body?.role !== undefined) {
-        if (req.body.role !== 'admin' && req.body.role !== 'cso') {
+        if (!isValidRole(req.body.role)) {
           res.status(400).json({
             error: { code: 'VALIDATION_ERROR', message: 'Role tidak valid.' },
           });
           return;
         }
         updates.role = req.body.role;
+      }
+      if (req.body?.subRole !== undefined) {
+        const parsedSubRole = parseSubRoleInput(req.body.subRole);
+        if (!parsedSubRole.ok) {
+          res.status(400).json({
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'Sub role / keterangan maksimal 120 karakter.',
+            },
+          });
+          return;
+        }
+        updates.subRole = parsedSubRole.value;
       }
       if (typeof req.body?.isActive === 'boolean') updates.isActive = req.body.isActive;
       if (req.body?.password !== undefined && req.body.password !== '') {
@@ -111,7 +151,10 @@ export function createUserRoutes(userRepo: UserRepository, config: ServerConfig)
         updates.password = req.body.password;
       }
 
-      if (req.user?.sub === id && (updates.isActive === false || updates.role === 'cso')) {
+      if (
+        req.user?.sub === id &&
+        (updates.isActive === false || (updates.role !== undefined && updates.role !== 'admin'))
+      ) {
         res.status(400).json({
           error: {
             code: 'SELF_LOCKOUT',
@@ -119,6 +162,13 @@ export function createUserRoutes(userRepo: UserRepository, config: ServerConfig)
           },
         });
         return;
+      }
+
+      if (updates.role === 'agent' && updates.subRole === undefined) {
+        const existingUser = await userRepo.findById(id);
+        if (existingUser && !existingUser.subRole) {
+          updates.subRole = DEFAULT_AGENT_SUB_ROLE;
+        }
       }
 
       const updated = await userRepo.updateUser(id, updates);

@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { UNSAFE_LocationContext } from 'react-router-dom';
 import {
   apiClient,
   ApiClientError,
@@ -45,6 +46,7 @@ import type {
   SyncLogEntry,
   WorksheetTab,
 } from '../types/spreadsheet';
+import { isCxMenuPath } from '../utils/cxLabels';
 import { useOptionalAuth } from './AuthContext';
 import { useToast } from './ToastContext';
 
@@ -206,8 +208,15 @@ export function SpreadsheetProvider({
 }) {
   const { showToast } = useToast();
   const auth = useOptionalAuth();
+  const locationContext = useContext(UNSAFE_LocationContext);
+  const currentPathname = locationContext?.location?.pathname ?? '';
   const isBackendMode = !injectedDataSource;
   const currentUser = auth?.user ?? null;
+  const isCxWorkspaceActive =
+    currentUser?.role === 'agent' || isCxMenuPath(currentPathname);
+  const isCxWorkspaceActiveRef = useRef(isCxWorkspaceActive);
+  isCxWorkspaceActiveRef.current = isCxWorkspaceActive;
+  const bootstrappedUserIdRef = useRef<string | null>(null);
 
   const [connections, setConnections] = useState<SpreadsheetConnection[]>(() =>
     isBackendMode ? [] : loadConnections(),
@@ -248,6 +257,7 @@ export function SpreadsheetProvider({
   activeConnectionIdRef.current = activeConnectionId;
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const autoAbortControllersRef = useRef<Set<AbortController>>(new Set());
   const inFlightKeysRef = useRef<Set<string>>(new Set());
   const hydratedKeysRef = useRef<Set<string>>(new Set());
 
@@ -272,13 +282,22 @@ export function SpreadsheetProvider({
   }, [syncLogs, isBackendMode]);
 
   const loadBackendBootstrap = useCallback(async () => {
-    if (!isBackendMode || !currentUser) return;
+    if (
+      !isBackendMode ||
+      !currentUser ||
+      currentUser.role === 'agent' ||
+      isCxWorkspaceActiveRef.current
+    ) {
+      return;
+    }
     try {
       const [sheetsRes, dashRes, logsRes] = await Promise.all([
         apiClient.listSpreadsheets(),
         apiClient.getDashboardConfig(),
         currentUser.role === 'admin' ? apiClient.listSyncLogs(50) : Promise.resolve({ logs: [] }),
       ]);
+      if (isCxWorkspaceActiveRef.current) return;
+      bootstrappedUserIdRef.current = currentUser.id;
       setConnections(sheetsRes.spreadsheets);
       setDashboardConfig(dashRes.config);
       setSyncLogs(logsRes.logs);
@@ -292,18 +311,22 @@ export function SpreadsheetProvider({
     }
   }, [isBackendMode, currentUser]);
 
-  // Clear or hydrate workspace when auth user changes in Backend mode.
+  // Clear or hydrate workspace when auth user / route changes in Backend mode.
+  // Skip loading & syncing when operating inside Menu CX (/agent/*, /cx-monitoring, or agent role).
   useEffect(() => {
     if (!isBackendMode) return;
-    if (!currentUser) {
+    if (!currentUser || currentUser.role === 'agent') {
+      bootstrappedUserIdRef.current = null;
       setConnections([]);
       setDatasetsByKey({});
       setSyncLogs([]);
       setConnectError(null);
       return;
     }
+    if (isCxWorkspaceActive) return;
+    if (bootstrappedUserIdRef.current === currentUser.id) return;
     void loadBackendBootstrap();
-  }, [isBackendMode, currentUser, loadBackendBootstrap]);
+  }, [isBackendMode, currentUser, isCxWorkspaceActive, loadBackendBootstrap]);
 
   const activeConnection = useMemo(
     () => connections.find((conn) => conn.id === activeConnectionId) ?? null,
@@ -454,6 +477,10 @@ export function SpreadsheetProvider({
       trigger: SyncLogEntry['trigger'] = 'manual',
       options?: { updateActiveWorksheet?: boolean; silentToast?: boolean },
     ): Promise<boolean> => {
+      if (trigger === 'auto' && isCxWorkspaceActiveRef.current) {
+        return false;
+      }
+
       const targetConnection = connectionsRef.current.find((c) => c.id === connectionId);
       if (!targetConnection || targetConnection.status === 'disconnected') {
         return false;
@@ -526,6 +553,9 @@ export function SpreadsheetProvider({
       abortControllersRef.current.get(key)?.abort();
       const controller = new AbortController();
       abortControllersRef.current.set(key, controller);
+      if (trigger === 'auto') {
+        autoAbortControllersRef.current.add(controller);
+      }
       inFlightKeysRef.current.add(key);
       setSyncingKeys(Array.from(inFlightKeysRef.current));
 
@@ -546,7 +576,10 @@ export function SpreadsheetProvider({
           signal: controller.signal,
         });
 
-        if (controller.signal.aborted) {
+        if (
+          controller.signal.aborted ||
+          (trigger === 'auto' && isCxWorkspaceActiveRef.current)
+        ) {
           return false;
         }
 
@@ -609,7 +642,10 @@ export function SpreadsheetProvider({
 
         return true;
       } catch (error) {
-        if (isAbortError(error) && controller.signal.aborted) {
+        if (
+          (isAbortError(error) && controller.signal.aborted) ||
+          (trigger === 'auto' && isCxWorkspaceActiveRef.current)
+        ) {
           return false;
         }
 
@@ -654,6 +690,7 @@ export function SpreadsheetProvider({
 
         return false;
       } finally {
+        autoAbortControllersRef.current.delete(controller);
         if (abortControllersRef.current.get(key) === controller) {
           abortControllersRef.current.delete(key);
           inFlightKeysRef.current.delete(key);
@@ -1020,6 +1057,9 @@ export function SpreadsheetProvider({
 
   const syncAllDashboardTargets = useCallback(
     async (trigger: SyncLogEntry['trigger'] = 'manual'): Promise<void> => {
+      if (trigger === 'auto' && isCxWorkspaceActiveRef.current) {
+        return;
+      }
       const conns = connectionsRef.current;
       if (conns.length === 0) return;
 
@@ -1523,9 +1563,16 @@ export function SpreadsheetProvider({
     });
   }, [isBackendMode, showToast]);
 
+  // Abort any in-flight auto-sync requests as soon as the user switches into Menu CX.
+  useEffect(() => {
+    if (!isCxWorkspaceActive) return;
+    autoAbortControllersRef.current.forEach((ctrl) => ctrl.abort());
+    autoAbortControllersRef.current.clear();
+  }, [isCxWorkspaceActive]);
+
   // In unit test mode (injectedDataSource), hydrate active & panel tabs on mount.
   useEffect(() => {
-    if (isBackendMode || connections.length === 0) return;
+    if (isBackendMode || isCxWorkspaceActive || connections.length === 0) return;
 
     const candidates: Array<{ connection: SpreadsheetConnection; worksheet: WorksheetTab; updateActive: boolean }> = [];
     if (activeConnection && activeConnection.status !== 'disconnected') {
@@ -1569,14 +1616,16 @@ export function SpreadsheetProvider({
     dashboardConfig,
     datasetsByKey,
     isBackendMode,
+    isCxWorkspaceActive,
     performSync,
     resolvePanelTargetFromState,
   ]);
 
   // Auto-sync countdown & polling loop (15s default).
-  // In Backend mode, backend scheduler syncs Google -> MariaDB, while client refreshes lightweight metadata/UI every 15s.
+  // Completely paused inside Menu CX (/agent/*, /cx-monitoring, or agent role) so CX bucket work is uninterrupted.
   useEffect(() => {
     if (
+      isCxWorkspaceActive ||
       !activeConnection ||
       !activeConnection.autoSyncEnabled ||
       activeConnection.status === 'disconnected'
@@ -1590,6 +1639,7 @@ export function SpreadsheetProvider({
     setNextSyncInSeconds(remaining);
 
     const ticker = setInterval(() => {
+      if (isCxWorkspaceActiveRef.current) return;
       remaining -= 1;
       if (remaining <= 0) {
         remaining = intervalSeconds;
@@ -1602,6 +1652,7 @@ export function SpreadsheetProvider({
 
     return () => clearInterval(ticker);
   }, [
+    isCxWorkspaceActive,
     activeConnection?.id,
     activeConnection?.autoSyncEnabled,
     activeConnection?.syncIntervalSeconds,

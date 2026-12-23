@@ -1,0 +1,837 @@
+import ExcelJS from 'exceljs';
+import request from 'supertest';
+import { describe, expect, it } from 'vitest';
+import { createApp } from '../app.js';
+import type { ServerConfig } from '../config/env.js';
+import { CxRepositoryError, type CxRepository } from '../repositories/cxRepository.js';
+import type { SpreadsheetRepository } from '../repositories/spreadsheetRepository.js';
+import type { UserRepository } from '../repositories/userRepository.js';
+import { hashPassword } from '../services/authService.js';
+import { WorksheetCacheService } from '../services/cacheService.js';
+import { evaluateCxElimination } from '../services/cxEliminationService.js';
+import {
+  buildCxResultsCsv,
+  buildCxResultsWorkbook,
+  combineParsedExcelWorksheets,
+  parseXlsxBuffer,
+} from '../services/cxExcelService.js';
+import { SpreadsheetSyncService } from '../services/spreadsheetSyncService.js';
+import type {
+  CxBatchRecord,
+  CxColumnMapping,
+  CxDashboardSummary,
+  CxDistributionMode,
+  CxEliminationConfig,
+  CxEliminationPreset,
+  CxTicketRecord,
+  SpreadsheetColumn,
+  UserRecord,
+} from '../types/domain.js';
+
+async function buildSampleXlsxBuffer(): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Tiket CX');
+  ws.addRow(['No Tiket', 'Nama Customer', 'No HP', 'Kategori', 'Status']);
+  ws.addRow(['TKT-001', 'Andi Wijaya', '0811111111', 'Keluhan', 'Open']);
+  ws.addRow(['TKT-002', 'Budi Santoso', '0822222222', 'New Activation', 'Open']);
+  ws.addRow(['TKT-001', 'Andi Duplikat', '0811111111', 'Keluhan', 'Open']);
+  ws.addRow(['TKT-003', 'Caca', '', 'Keluhan', 'Closed']);
+  ws.addRow(['TKT-004', 'Dedi', '0844444444', 'New Activation', 'Open']);
+  const arr = await wb.xlsx.writeBuffer();
+  return Buffer.from(arr);
+}
+
+function createCxTestEnv() {
+  const config: ServerConfig = {
+    port: 3001,
+    corsOrigins: ['http://localhost:5173'],
+    db: { host: '127.0.0.1', port: 3306, user: 'root', password: '', database: 'eskal_sheets' },
+    authSecret: 'test-secret-key-for-cx-vitest-123456',
+    tokenTtlHours: 12,
+    seedAdminPassword: 'admin123',
+    seedCsoPassword: 'cso123',
+    seedAgentPassword: 'agent123',
+    syncCacheTtlMs: 10000,
+    schedulerEnabled: false,
+  };
+
+  const now = new Date().toISOString();
+  const users = new Map<string, { user: UserRecord; passwordHash: string }>();
+
+  const seedUser = (u: UserRecord, pw: string) => {
+    users.set(u.username, { user: u, passwordHash: hashPassword(pw) });
+  };
+
+  seedUser(
+    {
+      id: 'usr_admin',
+      name: 'Admin',
+      username: 'admin',
+      role: 'admin',
+      subRole: null,
+      isActive: true,
+      isOnDuty: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    'admin123',
+  );
+  seedUser(
+    {
+      id: 'usr_cso',
+      name: 'Petugas CSO',
+      username: 'cso',
+      role: 'cso',
+      subRole: null,
+      isActive: true,
+      isOnDuty: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    'cso123',
+  );
+  seedUser(
+    {
+      id: 'usr_agent_1',
+      name: 'Agent Satu',
+      username: 'agent1',
+      role: 'agent',
+      subRole: 'Agent Customer Experience',
+      isActive: true,
+      isOnDuty: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    'agent123',
+  );
+  seedUser(
+    {
+      id: 'usr_agent_2',
+      name: 'Agent Dua',
+      username: 'agent2',
+      role: 'agent',
+      subRole: 'Agent Customer Experience',
+      isActive: true,
+      isOnDuty: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    'agent123',
+  );
+
+  const userRepo = {
+    async findByUsernameWithSecret(username: string) {
+      return users.get(username.toLowerCase()) ?? null;
+    },
+    async findById(id: string) {
+      for (const item of users.values()) {
+        if (item.user.id === id) return item.user;
+      }
+      return null;
+    },
+    async listUsers() {
+      return Array.from(users.values()).map((i) => i.user);
+    },
+    async updateDutyStatus(id: string, isOnDuty: boolean) {
+      for (const [k, item] of users.entries()) {
+        if (item.user.id === id) {
+          const updated = { ...item.user, isOnDuty, updatedAt: new Date().toISOString() };
+          users.set(k, { ...item, user: updated });
+          return updated;
+        }
+      }
+      return null;
+    },
+  } as unknown as UserRepository;
+
+  const batches = new Map<string, CxBatchRecord>();
+  const tickets = new Map<string, CxTicketRecord>();
+  const presets = new Map<string, CxEliminationPreset>();
+
+  const cxRepo = {
+    async createBatchWithTickets(input: {
+      batchName: string;
+      fileName: string;
+      sheetName: string;
+      uploadedByUserId: string;
+      columns: SpreadsheetColumn[];
+      columnMapping: CxColumnMapping;
+      eliminationConfig: CxEliminationConfig;
+      rows: Array<{ rowNumber: number; cells: Record<string, string> }>;
+    }) {
+      const id = `cxb_${batches.size + 1}`;
+      const evaluated = evaluateCxElimination(input.rows, input.columns, input.eliminationConfig);
+      const batch: CxBatchRecord = {
+        id,
+        batchName: input.batchName,
+        fileName: input.fileName,
+        sheetName: input.sheetName,
+        uploadedByUserId: input.uploadedByUserId,
+        columns: input.columns,
+        columnMapping: input.columnMapping,
+        eliminationConfig: input.eliminationConfig,
+        totalRows: evaluated.totalRows,
+        eligibleCount: evaluated.eligibleCount,
+        eliminatedCount: evaluated.eliminatedCount,
+        distributedCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      batches.set(id, batch);
+
+      for (const row of evaluated.rows) {
+        const tid = `cxt_${tickets.size + 1}`;
+        const t: CxTicketRecord = {
+          id: tid,
+          batchId: id,
+          batchName: batch.batchName,
+          rowNumber: row.rowNumber,
+          cells: row.cells,
+          ticketNo: input.columnMapping.ticketNoKey ? row.cells[input.columnMapping.ticketNoKey] || null : null,
+          customerName: input.columnMapping.customerNameKey
+            ? row.cells[input.columnMapping.customerNameKey] || null
+            : null,
+          customerPhone: input.columnMapping.customerPhoneKey
+            ? row.cells[input.columnMapping.customerPhoneKey] || null
+            : null,
+          sourceCategory: input.columnMapping.categoryKey
+            ? row.cells[input.columnMapping.categoryKey] || null
+            : null,
+          sourceDate: input.columnMapping.dateKey ? row.cells[input.columnMapping.dateKey] || null : null,
+          isEliminated: row.isEliminated,
+          eliminationReason: row.eliminationReason,
+          distributionStatus: 'unassigned',
+          assignedToUserId: null,
+          assignedToName: null,
+          assignedByUserId: null,
+          assignedAt: null,
+          callStatus: 'pending',
+          serviceType: null,
+          callOutcome: null,
+          conformityStatus: null,
+          discrepancyReason: null,
+          agentNotes: null,
+          callbackAt: null,
+          formSubmittedAt: null,
+          formUpdatedAt: null,
+          formUpdatedByUserId: null,
+          formUpdatedByName: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        tickets.set(tid, t);
+      }
+
+      return batch;
+    },
+    async listBatches() {
+      return Array.from(batches.values());
+    },
+    async getBatchById(id: string) {
+      return batches.get(id) ?? null;
+    },
+    async getBatchColumnValues(id: string) {
+      const batch = batches.get(id);
+      if (!batch) throw new CxRepositoryError(404, 'BATCH_NOT_FOUND', 'Batch tidak ditemukan.');
+      return {};
+    },
+    async listPresets() {
+      return Array.from(presets.values());
+    },
+    async createPreset(input: { name: string; config: CxEliminationConfig; createdByUserId: string }) {
+      const p: CxEliminationPreset = {
+        id: `cxp_${presets.size + 1}`,
+        name: input.name,
+        config: input.config,
+        createdByUserId: input.createdByUserId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      presets.set(p.id, p);
+      return p;
+    },
+    async deletePreset(id: string) {
+      return presets.delete(id);
+    },
+    async listAgentStatuses() {
+      return Array.from(users.values())
+        .map((i) => i.user)
+        .filter((u) => u.role === 'agent' && u.isActive)
+        .map((u) => {
+          const assigned = Array.from(tickets.values()).filter((t) => t.assignedToUserId === u.id);
+          return {
+            id: u.id,
+            name: u.name,
+            username: u.username,
+            subRole: u.subRole,
+            isOnDuty: u.isOnDuty,
+            pendingCount: assigned.filter((t) => t.callStatus === 'pending').length,
+            callbackCount: assigned.filter((t) => t.callStatus === 'callback').length,
+            completedCount: assigned.filter((t) => t.callStatus === 'completed').length,
+            sesuaiCount: assigned.filter((t) => t.conformityStatus === 'sesuai').length,
+            tidakSesuaiCount: assigned.filter((t) => t.conformityStatus === 'tidak_sesuai').length,
+            totalAssignedCount: assigned.length,
+          };
+        });
+    },
+    async distributeBatchTickets(input: {
+      batchId: string;
+      mode: CxDistributionMode;
+      agentIds?: string[];
+      globalQuota?: number;
+      perAgentQuotas?: Record<string, number>;
+      assignedByUserId: string;
+    }) {
+      const batch = batches.get(input.batchId);
+      if (!batch) throw new CxRepositoryError(404, 'BATCH_NOT_FOUND', 'Batch tidak ditemukan.');
+
+      const dutyAgents = Array.from(users.values())
+        .map((i) => i.user)
+        .filter((u) => u.role === 'agent' && u.isActive && u.isOnDuty);
+      const targets =
+        input.agentIds && input.agentIds.length > 0
+          ? dutyAgents.filter((a) => input.agentIds!.includes(a.id))
+          : dutyAgents;
+      if (targets.length === 0) {
+        throw new CxRepositoryError(400, 'NO_ON_DUTY_AGENTS', 'Tidak ada Agent CX On-Duty.');
+      }
+
+      const pool = Array.from(tickets.values()).filter(
+        (t) => t.batchId === input.batchId && !t.isEliminated && t.distributionStatus === 'unassigned',
+      );
+      if (pool.length === 0) {
+        throw new CxRepositoryError(400, 'NO_ELIGIBLE_TICKETS', 'Tidak ada tiket tersedia.');
+      }
+
+      const counts = new Map<string, number>(targets.map((a) => [a.id, 0]));
+      const quotaLeft = new Map<string, number>(
+        targets.map((a) => [
+          a.id,
+          input.mode === 'global_quota'
+            ? Number(input.globalQuota ?? 0)
+            : input.mode === 'per_agent_quota'
+              ? Number(input.perAgentQuotas?.[a.id] ?? 0)
+              : Number.MAX_SAFE_INTEGER,
+        ]),
+      );
+
+      let cursor = 0;
+      let assignedCount = 0;
+      for (const ticket of pool) {
+        for (let attempt = 0; attempt < targets.length; attempt += 1) {
+          const idx = (cursor + attempt) % targets.length;
+          const agent = targets[idx]!;
+          const rem = quotaLeft.get(agent.id) ?? 0;
+          if (rem > 0) {
+            ticket.distributionStatus = 'assigned';
+            ticket.assignedToUserId = agent.id;
+            ticket.assignedToName = agent.name;
+            ticket.assignedByUserId = input.assignedByUserId;
+            ticket.assignedAt = now;
+            counts.set(agent.id, (counts.get(agent.id) ?? 0) + 1);
+            quotaLeft.set(agent.id, rem - 1);
+            cursor = (idx + 1) % targets.length;
+            assignedCount += 1;
+            break;
+          }
+        }
+      }
+
+      if (assignedCount === 0) {
+        throw new CxRepositoryError(400, 'ZERO_QUOTA', 'Kuota distribusi bernilai 0.');
+      }
+
+      batch.distributedCount = Array.from(tickets.values()).filter(
+        (t) => t.batchId === input.batchId && !t.isEliminated && t.distributionStatus === 'assigned',
+      ).length;
+
+      return {
+        batch,
+        assignedCount,
+        remainingUnassignedCount: pool.length - assignedCount,
+        breakdown: targets.map((a) => ({
+          agentId: a.id,
+          agentName: a.name,
+          count: counts.get(a.id) ?? 0,
+        })),
+      };
+    },
+    async reassignTicket(ticketId: string, toAgentId: string, actorUserId: string) {
+      const ticket = tickets.get(ticketId);
+      if (!ticket) throw new CxRepositoryError(404, 'TICKET_NOT_FOUND', 'Tiket tidak ditemukan.');
+      const target = Array.from(users.values())
+        .map((i) => i.user)
+        .find((u) => u.id === toAgentId && u.role === 'agent' && u.isActive);
+      if (!target) throw new CxRepositoryError(404, 'AGENT_NOT_FOUND', 'Agent tujuan tidak valid.');
+      ticket.distributionStatus = 'assigned';
+      ticket.assignedToUserId = target.id;
+      ticket.assignedToName = target.name;
+      ticket.assignedByUserId = actorUserId;
+      ticket.assignedAt = now;
+      return ticket;
+    },
+    async queryTickets(filters: {
+      batchId?: string;
+      scope?: string;
+      assignedToUserId?: string;
+      page?: number;
+      pageSize?: number;
+    }) {
+      let items = Array.from(tickets.values());
+      if (filters.batchId) items = items.filter((t) => t.batchId === filters.batchId);
+      if (filters.scope === 'eligible') items = items.filter((t) => !t.isEliminated);
+      if (filters.scope === 'eliminated') items = items.filter((t) => t.isEliminated);
+      if (filters.scope === 'bucket' || filters.scope === 'assigned') {
+        items = items.filter((t) => !t.isEliminated && t.distributionStatus === 'assigned');
+      }
+      if (filters.scope === 'results') {
+        items = items.filter((t) => !t.isEliminated && t.formSubmittedAt !== null);
+      }
+      if (filters.assignedToUserId) {
+        items = items.filter((t) => t.assignedToUserId === filters.assignedToUserId);
+      }
+      return {
+        items,
+        totalItems: items.length,
+        page: 1,
+        pageSize: filters.pageSize ?? 25,
+        totalPages: 1,
+      };
+    },
+    async exportTickets() {
+      const items = Array.from(tickets.values()).filter((t) => t.formSubmittedAt !== null);
+      const firstBatch = Array.from(batches.values())[0];
+      return { tickets: items, columns: firstBatch?.columns ?? [] };
+    },
+    async submitTicketForm(
+      ticketId: string,
+      payload: {
+        serviceType: 'keluhan' | 'new_activation';
+        callOutcome: CxTicketRecord['callOutcome'];
+        conformityStatus: CxTicketRecord['conformityStatus'];
+        callStatus?: CxTicketRecord['callStatus'];
+        discrepancyReason?: string | null;
+        agentNotes?: string | null;
+      },
+      actor: { userId: string; role: 'admin' | 'cso' | 'agent' },
+    ) {
+      const t = tickets.get(ticketId);
+      if (!t) throw new CxRepositoryError(404, 'TICKET_NOT_FOUND', 'Tiket tidak ditemukan.');
+      if (actor.role !== 'admin' && t.assignedToUserId !== actor.userId) {
+        throw new CxRepositoryError(403, 'NOT_TICKET_OWNER', 'Bukan pemilik tiket.');
+      }
+      t.serviceType = payload.serviceType;
+      t.callOutcome = payload.callOutcome;
+      t.conformityStatus = payload.conformityStatus;
+      t.callStatus =
+        payload.callStatus ?? (payload.callOutcome === 'tersambung' ? 'completed' : 'callback');
+      t.discrepancyReason = payload.discrepancyReason ?? null;
+      t.agentNotes = payload.agentNotes ?? null;
+      t.formSubmittedAt = t.formSubmittedAt ?? now;
+      t.formUpdatedAt = now;
+      t.formUpdatedByUserId = actor.userId;
+      return t;
+    },
+    async getDashboardSummary(): Promise<CxDashboardSummary> {
+      const all = Array.from(tickets.values());
+      const eligible = all.filter((t) => !t.isEliminated);
+      const assigned = eligible.filter((t) => t.distributionStatus === 'assigned');
+      return {
+        totalUploaded: all.length,
+        totalEligible: eligible.length,
+        totalEliminated: all.filter((t) => t.isEliminated).length,
+        totalUnassigned: eligible.filter((t) => t.distributionStatus === 'unassigned').length,
+        totalDistributed: assigned.length,
+        pendingCount: assigned.filter((t) => t.callStatus === 'pending').length,
+        callbackCount: assigned.filter((t) => t.callStatus === 'callback').length,
+        completedCount: assigned.filter((t) => t.callStatus === 'completed').length,
+        sesuaiCount: eligible.filter((t) => t.conformityStatus === 'sesuai').length,
+        tidakSesuaiCount: eligible.filter((t) => t.conformityStatus === 'tidak_sesuai').length,
+        keluhanStats: {
+          total: eligible.filter((t) => t.serviceType === 'keluhan').length,
+          completed: eligible.filter(
+            (t) => t.serviceType === 'keluhan' && t.callStatus === 'completed',
+          ).length,
+          sesuai: eligible.filter(
+            (t) => t.serviceType === 'keluhan' && t.conformityStatus === 'sesuai',
+          ).length,
+          tidakSesuai: eligible.filter(
+            (t) => t.serviceType === 'keluhan' && t.conformityStatus === 'tidak_sesuai',
+          ).length,
+        },
+        newActivationStats: {
+          total: eligible.filter((t) => t.serviceType === 'new_activation').length,
+          completed: eligible.filter(
+            (t) => t.serviceType === 'new_activation' && t.callStatus === 'completed',
+          ).length,
+          sesuai: eligible.filter(
+            (t) => t.serviceType === 'new_activation' && t.conformityStatus === 'sesuai',
+          ).length,
+          tidakSesuai: eligible.filter(
+            (t) => t.serviceType === 'new_activation' && t.conformityStatus === 'tidak_sesuai',
+          ).length,
+        },
+        agents: await this.listAgentStatuses(),
+      };
+    },
+  } as unknown as CxRepository;
+
+  const spreadsheetRepo = {} as SpreadsheetRepository;
+  const cache = new WorksheetCacheService(10000);
+  const syncService = new SpreadsheetSyncService(spreadsheetRepo, cache);
+  const app = createApp({ config, userRepo, spreadsheetRepo, cxRepo, syncService, cache });
+
+  return { app };
+}
+
+describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
+  it('parses dynamic .xlsx headers, auto-maps columns, and evaluates elimination rules', async () => {
+    const buffer = await buildSampleXlsxBuffer();
+    const parsed = await parseXlsxBuffer(buffer);
+
+    expect(parsed.sheetNames).toEqual(['Tiket CX']);
+    expect(parsed.columns.map((c) => c.label)).toEqual([
+      'No Tiket',
+      'Nama Customer',
+      'No HP',
+      'Kategori',
+      'Status',
+    ]);
+    expect(parsed.rows).toHaveLength(5);
+    expect(parsed.suggestedMapping.ticketNoKey).toBe('col_0');
+    expect(parsed.suggestedMapping.customerNameKey).toBe('col_1');
+    expect(parsed.suggestedMapping.customerPhoneKey).toBe('col_2');
+    expect(parsed.suggestedMapping.categoryKey).toBe('col_3');
+
+    const result = evaluateCxElimination(parsed.rows, parsed.columns, {
+      dedupeByKeys: ['col_0'],
+      requiredNonEmptyKeys: ['col_2'],
+      filterMode: 'eliminate_matching',
+      filterRules: [
+        {
+          id: 'r1',
+          columnKey: 'col_4',
+          operator: 'equals',
+          values: ['Closed'],
+          reason: 'Status sudah Closed',
+        },
+      ],
+    });
+
+    expect(result.totalRows).toBe(5);
+    expect(result.eligibleCount).toBe(3); // TKT-001, TKT-002, TKT-004
+    expect(result.eliminatedCount).toBe(2); // TKT-001 dup, TKT-003 empty phone
+    expect(result.rows[2]?.isEliminated).toBe(true);
+    expect(result.rows[2]?.eliminationReason).toContain('duplikat');
+    expect(result.rows[3]?.isEliminated).toBe(true);
+    expect(result.rows[3]?.eliminationReason).toContain('kosong');
+  });
+
+  it('neutralizes formula injection in CX exports (.xlsx and .csv)', async () => {
+    const cols: SpreadsheetColumn[] = [
+      { key: 'col_0', label: 'No Tiket', rawLabel: 'No Tiket', index: 0, isUnnamed: false },
+    ];
+    const tickets: CxTicketRecord[] = [
+      {
+        id: 't1',
+        batchId: 'b1',
+        batchName: 'Batch 1',
+        rowNumber: 1,
+        cells: { col_0: '=CMD("calc")' },
+        ticketNo: '=CMD("calc")',
+        customerName: 'User',
+        customerPhone: '0812',
+        sourceCategory: 'Keluhan',
+        sourceDate: null,
+        isEliminated: false,
+        eliminationReason: null,
+        distributionStatus: 'assigned',
+        assignedToUserId: 'u1',
+        assignedToName: 'Agent 1',
+        assignedByUserId: 'u1',
+        assignedAt: '2026-12-23T00:00:00.000Z',
+        callStatus: 'completed',
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        conformityStatus: 'sesuai',
+        discrepancyReason: null,
+        agentNotes: '+1234',
+        callbackAt: null,
+        formSubmittedAt: '2026-12-23T01:00:00.000Z',
+        formUpdatedAt: '2026-12-23T01:00:00.000Z',
+        formUpdatedByUserId: 'u1',
+        createdAt: '2026-12-23T00:00:00.000Z',
+        updatedAt: '2026-12-23T01:00:00.000Z',
+      },
+    ];
+
+    const csv = buildCxResultsCsv(tickets, cols);
+    expect(csv).toContain("'=CMD");
+    expect(csv).toContain("'+1234");
+
+    const xlsxBuf = await buildCxResultsWorkbook(tickets, cols);
+    expect(xlsxBuf.byteLength).toBeGreaterThan(100);
+  });
+
+  it('parses UTF-16LE TSV .xls files matching InstallationList and ListTicketingRetail structures', async () => {
+    const installTsv = [
+      'idpermohonanproduk\tidpermohonan\tnama\ttanggalpermohonan\tnamasbu\tteleponhp\tprovinsi\tnamaproduk\tstatuspermohonan\ttipemutasi\tstatuspa\ttanggalaktivasi',
+      'B260715\tB111026\tBudi\t2026-07-15\tJAKARTA\t+628123\t\u0000\tICONNET - 20 MBPS\tCLOSE WON\tAKTIVASI\tdone\t2026-12-23 14:32',
+    ].join('\n');
+    const installBuf = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from(installTsv, 'utf16le'),
+    ]);
+    const parsedInstall = await parseXlsxBuffer(installBuf);
+    expect(parsedInstall.columns).toHaveLength(12);
+    expect(parsedInstall.rows).toHaveLength(1);
+    expect(parsedInstall.rows[0]?.cells.col_6).toBe(''); // null byte stripped
+    expect(parsedInstall.suggestedMapping).toEqual({
+      ticketNoKey: 'col_1',
+      customerPhoneKey: 'col_5',
+      categoryKey: 'col_9',
+      dateKey: 'col_11',
+      customerNameKey: 'col_2',
+    });
+
+    const retailTsv = [
+      'idTiket\tidPelanggan\tnamaPelanggan\tnamaKelompok\tnamaKondisi\tstatus\twaktuGangguan\tproduk\twaktuLapor\twaktuGangguan',
+      'RPH79KJ3\t1210004\tFAIZAL AKBAR\tGANGGUAN\tLINK LOSS\tTICKET CLOSE\t2026-12-21 19:53\tICONNET - 100 MBPS\t2026-12-21 19:53\t2026-12-21 19:53',
+    ].join('\n');
+    const retailBuf = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from(retailTsv, 'utf16le'),
+    ]);
+    const parsedRetail = await parseXlsxBuffer(retailBuf);
+    expect(parsedRetail.columns.map((c) => c.label)).toContain('waktuGangguan (2)');
+    expect(parsedRetail.suggestedMapping).toEqual({
+      ticketNoKey: 'col_0',
+      customerPhoneKey: null,
+      categoryKey: 'col_3',
+      dateKey: 'col_8',
+      customerNameKey: 'col_2',
+    });
+
+    const combined = combineParsedExcelWorksheets([
+      { fileName: 'InstallationList_test.xls', parsed: parsedInstall },
+      { fileName: 'ListTicketingRetail_test.xls', parsed: parsedRetail },
+    ]);
+    expect(combined.rows).toHaveLength(2);
+    expect(combined.rows[0]?.cells.col_0).toBe('Installation List');
+    expect(combined.rows[0]?.cells.col_1).toBe('B111026');
+    expect(combined.rows[0]?.cells.col_5).toBe('AKTIVASI');
+    expect(combined.rows[1]?.cells.col_0).toBe('List Ticketing Retail');
+    expect(combined.rows[1]?.cells.col_1).toBe('RPH79KJ3');
+    expect(combined.rows[1]?.cells.col_5).toBe('GANGGUAN');
+  });
+
+  it('combines 2 uploaded files in /api/cx/upload/preview and /api/cx/batches', async () => {
+    const { app } = createCxTestEnv();
+    const agent1Res = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'agent1', password: 'agent123' });
+    const agent1Token = agent1Res.body.token as string;
+
+    const installTsv = [
+      'idpermohonanproduk\tidpermohonan\tnama\tteleponhp\ttipemutasi\tstatuspermohonan\ttanggalaktivasi',
+      'P1\tPERM-1\tAndi\t08111\tAKTIVASI\tCLOSE WON\t2026-12-23',
+    ].join('\n');
+    const installBuf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(installTsv, 'utf16le')]);
+
+    const retailTsv = [
+      'idTiket\tidPelanggan\tnamaPelanggan\tnamaKelompok\tstatus\twaktuLapor',
+      'RPH1\t12100\tSiti\tGANGGUAN\tTICKET CLOSE\t2026-12-22',
+    ].join('\n');
+    const retailBuf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(retailTsv, 'utf16le')]);
+
+    const previewRes = await request(app)
+      .post('/api/cx/upload/preview')
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .attach('files', installBuf, 'InstallationList_test.xls')
+      .attach('files', retailBuf, 'ListTicketingRetail_test.xls');
+    expect(previewRes.status).toBe(200);
+    expect(previewRes.body.files).toHaveLength(2);
+    expect(previewRes.body.totalRows).toBe(2);
+
+    const batchRes = await request(app)
+      .post('/api/cx/batches')
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .field('batchName', 'Combined CX Batch')
+      .attach('files', installBuf, 'InstallationList_test.xls')
+      .attach('files', retailBuf, 'ListTicketingRetail_test.xls');
+    expect(batchRes.status).toBe(201);
+    expect(batchRes.body.batch.totalRows).toBe(2);
+    expect(batchRes.body.batch.eligibleCount).toBe(2);
+  });
+
+  it('runs end-to-end CX workflow via API and blocks CSO access', async () => {
+    const { app } = createCxTestEnv();
+
+    const csoRes = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'cso', password: 'cso123' });
+    const csoToken = csoRes.body.token as string;
+
+    const agent1Res = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'agent1', password: 'agent123' });
+    const agent1Token = agent1Res.body.token as string;
+
+    const agent2Res = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'agent2', password: 'agent123' });
+    const agent2Token = agent2Res.body.token as string;
+
+    const adminRes = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'admin', password: 'admin123' });
+    const adminToken = adminRes.body.token as string;
+
+    // CSO is strictly blocked from CX routes
+    const csoBlocked = await request(app)
+      .get('/api/cx/dashboard')
+      .set('Authorization', `Bearer ${csoToken}`);
+    expect(csoBlocked.status).toBe(403);
+
+    // Agent 1 uploads preview & creates batch with elimination config
+    const xlsxBuffer = await buildSampleXlsxBuffer();
+    const previewRes = await request(app)
+      .post('/api/cx/upload/preview')
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .attach('file', xlsxBuffer, 'cx-sample.xlsx');
+    expect(previewRes.status).toBe(200);
+    expect(previewRes.body.totalRows).toBe(5);
+
+    const eliminationConfig: CxEliminationConfig = {
+      dedupeByKeys: ['col_0'],
+      requiredNonEmptyKeys: ['col_2'],
+      filterMode: 'eliminate_matching',
+      filterRules: [],
+    };
+    const batchRes = await request(app)
+      .post('/api/cx/batches')
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .field('batchName', 'Batch Test 1')
+      .field('eliminationConfig', JSON.stringify(eliminationConfig))
+      .attach('file', xlsxBuffer, 'cx-sample.xlsx');
+    expect(batchRes.status).toBe(201);
+    expect(batchRes.body.batch.eligibleCount).toBe(3);
+    expect(batchRes.body.batch.eliminatedCount).toBe(2);
+    const batchId = batchRes.body.batch.id as string;
+
+    // Preset creation
+    const presetRes = await request(app)
+      .post('/api/cx/presets')
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({ name: 'Preset Dedupe + HP', config: eliminationConfig });
+    expect(presetRes.status).toBe(201);
+
+    // Distribute fails if no agent is On-Duty
+    const noDutyDist = await request(app)
+      .post(`/api/cx/batches/${batchId}/distribute`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({ mode: 'round_robin' });
+    expect(noDutyDist.status).toBe(400);
+    expect(noDutyDist.body.error.code).toBe('NO_ON_DUTY_AGENTS');
+
+    // Both Agent 1 and Agent 2 go On-Duty
+    await request(app)
+      .patch('/api/cx/duty')
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({ isOnDuty: true });
+    await request(app)
+      .patch('/api/cx/duty')
+      .set('Authorization', `Bearer ${agent2Token}`)
+      .send({ isOnDuty: true });
+
+    // Distribute with globalQuota=1 -> 2 tickets distributed, 1 remains unassigned
+    const quotaDist = await request(app)
+      .post(`/api/cx/batches/${batchId}/distribute`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({ mode: 'global_quota', globalQuota: 1 });
+    expect(quotaDist.status).toBe(200);
+    expect(quotaDist.body.assignedCount).toBe(2);
+    expect(quotaDist.body.remainingUnassignedCount).toBe(1);
+
+    // Distribute remaining 1 with round_robin -> total 3 distributed
+    const rrDist = await request(app)
+      .post(`/api/cx/batches/${batchId}/distribute`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({ mode: 'round_robin' });
+    expect(rrDist.status).toBe(200);
+    expect(rrDist.body.assignedCount).toBe(1);
+
+    // Agent 1 fetches own bucket
+    const bucket1 = await request(app)
+      .get('/api/cx/tickets?scope=bucket&assignedTo=me')
+      .set('Authorization', `Bearer ${agent1Token}`);
+    expect(bucket1.status).toBe(200);
+    expect(bucket1.body.items).toHaveLength(2);
+    const ticketId1 = bucket1.body.items[0].id as string;
+
+    // Agent 2 CANNOT edit Agent 1's ticket form
+    const forbiddenEdit = await request(app)
+      .patch(`/api/cx/tickets/${ticketId1}/form`)
+      .set('Authorization', `Bearer ${agent2Token}`)
+      .send({
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        conformityStatus: 'sesuai',
+      });
+    expect(forbiddenEdit.status).toBe(403);
+
+    // Agent 1 submits form (Tidak Sesuai requires reason)
+    const missingReason = await request(app)
+      .patch(`/api/cx/tickets/${ticketId1}/form`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        conformityStatus: 'tidak_sesuai',
+      });
+    expect(missingReason.status).toBe(400);
+
+    const submitOk = await request(app)
+      .patch(`/api/cx/tickets/${ticketId1}/form`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        conformityStatus: 'tidak_sesuai',
+        discrepancyReason: 'Bandwidth belum sesuai paket',
+        agentNotes: 'Customer minta dicek ulang',
+      });
+    expect(submitOk.status).toBe(200);
+    expect(submitOk.body.ticket.callStatus).toBe('completed');
+
+    // Agent 2 CAN view team results (including Agent 1's submission)
+    const teamResults = await request(app)
+      .get('/api/cx/tickets?scope=results')
+      .set('Authorization', `Bearer ${agent2Token}`);
+    expect(teamResults.status).toBe(200);
+    expect(teamResults.body.items).toHaveLength(1);
+    expect(teamResults.body.items[0].discrepancyReason).toBe('Bandwidth belum sesuai paket');
+
+    // Admin can monitor dashboard & manually reassign ticket to Agent 2
+    const adminDash = await request(app)
+      .get('/api/cx/dashboard')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminDash.status).toBe(200);
+    expect(adminDash.body.summary.tidakSesuaiCount).toBe(1);
+    expect(adminDash.body.summary.keluhanStats.tidakSesuai).toBe(1);
+
+    const reassignRes = await request(app)
+      .patch(`/api/cx/tickets/${ticketId1}/reassign`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ toAgentId: 'usr_agent_2' });
+    expect(reassignRes.status).toBe(200);
+    expect(reassignRes.body.ticket.assignedToUserId).toBe('usr_agent_2');
+
+    // Export CSV & XLSX
+    const csvExport = await request(app)
+      .get('/api/cx/results/export?format=csv')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(csvExport.status).toBe(200);
+    expect(csvExport.text).toContain('Bandwidth belum sesuai paket');
+  });
+});

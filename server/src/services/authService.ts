@@ -45,7 +45,7 @@ function fromBase64Url(input: string): string {
 }
 
 export function signAuthToken(
-  user: { id: string; username: string; name: string; role: UserRole },
+  user: { id: string; username: string; name: string; role: UserRole; subRole?: string | null },
   secret: string,
   ttlHours: number,
 ): string {
@@ -56,6 +56,7 @@ export function signAuthToken(
     username: user.username,
     name: user.name,
     role: user.role,
+    subRole: user.subRole ?? null,
     iat: nowSec,
     exp: nowSec + Math.round(ttlHours * 3600),
   };

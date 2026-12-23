@@ -130,14 +130,16 @@ export interface ToastNotification {
 
 export type FilterOperator = 'contains' | 'equals' | 'starts_with' | 'not_contains';
 
-export type UserRole = 'admin' | 'cso';
+export type UserRole = 'admin' | 'cso' | 'agent';
 
 export interface AuthUser {
   id: string;
   name: string;
   username: string;
   role: UserRole;
+  subRole: string | null;
   isActive: boolean;
+  isOnDuty?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -155,5 +157,152 @@ export interface DashboardMonitoringConfig {
   subtitle: string;
   layoutMode: 'split' | 'single';
   panels: [MonitoringPanelConfig, MonitoringPanelConfig];
+}
+
+// --- Customer Experience (CX) Module Frontend Types ---
+
+export interface CxColumnMapping {
+  ticketNoKey?: string | null;
+  customerNameKey?: string | null;
+  customerPhoneKey?: string | null;
+  categoryKey?: string | null;
+  dateKey?: string | null;
+}
+
+export type CxEliminationOperator =
+  | 'equals'
+  | 'not_equals'
+  | 'contains'
+  | 'not_contains'
+  | 'in_list'
+  | 'not_in_list'
+  | 'is_empty'
+  | 'is_not_empty';
+
+export interface CxEliminationFilterRule {
+  id: string;
+  columnKey: string;
+  operator: CxEliminationOperator;
+  values: string[];
+  reason?: string;
+}
+
+export interface CxEliminationConfig {
+  dedupeByKeys: string[];
+  requiredNonEmptyKeys: string[];
+  filterMode: 'eliminate_matching' | 'keep_only_matching';
+  filterRules: CxEliminationFilterRule[];
+}
+
+export interface CxBatchRecord {
+  id: string;
+  batchName: string;
+  fileName: string;
+  sheetName: string;
+  uploadedByUserId: string;
+  uploadedByName?: string;
+  columns: SpreadsheetColumn[];
+  columnMapping: CxColumnMapping;
+  eliminationConfig: CxEliminationConfig;
+  totalRows: number;
+  eligibleCount: number;
+  eliminatedCount: number;
+  distributedCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CxDistributionStatus = 'unassigned' | 'assigned';
+export type CxDistributionMode = 'round_robin' | 'global_quota' | 'per_agent_quota';
+export type CxCallStatus = 'pending' | 'callback' | 'completed';
+export type CxServiceType = 'keluhan' | 'new_activation';
+export type CxCallOutcome =
+  | 'tersambung'
+  | 'tidak_diangkat'
+  | 'sibuk'
+  | 'nomor_salah'
+  | 'minta_callback';
+export type CxConformityStatus = 'sesuai' | 'tidak_sesuai' | 'belum_terkonfirmasi';
+
+export interface CxTicketRecord {
+  id: string;
+  batchId: string;
+  batchName?: string;
+  rowNumber: number;
+  cells: Record<string, string>;
+  ticketNo: string | null;
+  customerName: string | null;
+  customerPhone: string | null;
+  sourceCategory: string | null;
+  sourceDate: string | null;
+  isEliminated: boolean;
+  eliminationReason: string | null;
+  distributionStatus: CxDistributionStatus;
+  assignedToUserId: string | null;
+  assignedToName?: string | null;
+  assignedByUserId: string | null;
+  assignedAt: string | null;
+  callStatus: CxCallStatus;
+  serviceType: CxServiceType | null;
+  callOutcome: CxCallOutcome | null;
+  conformityStatus: CxConformityStatus | null;
+  discrepancyReason: string | null;
+  agentNotes: string | null;
+  callbackAt: string | null;
+  formSubmittedAt: string | null;
+  formUpdatedAt: string | null;
+  formUpdatedByUserId: string | null;
+  formUpdatedByName?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CxEliminationPreset {
+  id: string;
+  name: string;
+  config: CxEliminationConfig;
+  createdByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CxAgentStatus {
+  id: string;
+  name: string;
+  username: string;
+  subRole: string | null;
+  isOnDuty: boolean;
+  pendingCount: number;
+  callbackCount: number;
+  completedCount: number;
+  sesuaiCount: number;
+  tidakSesuaiCount: number;
+  totalAssignedCount: number;
+}
+
+export interface CxDashboardSummary {
+  totalUploaded: number;
+  totalEligible: number;
+  totalEliminated: number;
+  totalUnassigned: number;
+  totalDistributed: number;
+  pendingCount: number;
+  callbackCount: number;
+  completedCount: number;
+  sesuaiCount: number;
+  tidakSesuaiCount: number;
+  keluhanStats: {
+    total: number;
+    completed: number;
+    sesuai: number;
+    tidakSesuai: number;
+  };
+  newActivationStats: {
+    total: number;
+    completed: number;
+    sesuai: number;
+    tidakSesuai: number;
+  };
+  agents: CxAgentStatus[];
 }
 

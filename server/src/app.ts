@@ -1,9 +1,11 @@
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import type { ServerConfig } from './config/env.js';
+import type { CxRepository } from './repositories/cxRepository.js';
 import type { SpreadsheetRepository } from './repositories/spreadsheetRepository.js';
 import type { UserRepository } from './repositories/userRepository.js';
 import { createAuthRoutes } from './routes/authRoutes.js';
+import { createCxRoutes } from './routes/cxRoutes.js';
 import { createDashboardRoutes } from './routes/dashboardRoutes.js';
 import { createSpreadsheetRoutes } from './routes/spreadsheetRoutes.js';
 import { createUserRoutes } from './routes/userRoutes.js';
@@ -15,6 +17,7 @@ export interface AppDependencies {
   config: ServerConfig;
   userRepo: UserRepository;
   spreadsheetRepo: SpreadsheetRepository;
+  cxRepo?: CxRepository;
   syncService: SpreadsheetSyncService;
   cache: WorksheetCacheService;
 }
@@ -47,6 +50,9 @@ export function createApp(deps: AppDependencies) {
 
   app.use('/api/auth', createAuthRoutes(deps.userRepo, deps.config));
   app.use('/api/users', createUserRoutes(deps.userRepo, deps.config));
+  if (deps.cxRepo) {
+    app.use('/api/cx', createCxRoutes(deps.cxRepo, deps.userRepo, deps.config));
+  }
   app.use(
     '/api/spreadsheets',
     createSpreadsheetRoutes(

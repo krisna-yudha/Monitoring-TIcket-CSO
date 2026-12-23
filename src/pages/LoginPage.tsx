@@ -61,7 +61,7 @@ export function LoginPage() {
                   setUsername(e.target.value);
                   if (authError) clearAuthError();
                 }}
-                placeholder="Masukkan username (admin atau cso)"
+                placeholder="Masukkan username (admin, cso, atau agent)"
                 className="min-h-10.5 w-full rounded-lg border border-border bg-white py-2 pr-3 pl-9 text-sm text-text-primary placeholder:text-slate-400 focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/20"
               />
             </div>

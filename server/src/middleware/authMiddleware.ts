@@ -61,6 +61,7 @@ export function createAuthMiddleware(authSecret: string, userRepo?: AuthUserLook
           username: dbUser.username,
           name: dbUser.name,
           role: dbUser.role,
+          subRole: dbUser.subRole,
         };
       } catch (err) {
         next(err);
@@ -87,10 +88,13 @@ export function requireRole(...allowedRoles: UserRole[]) {
     }
 
     if (!allowedRoles.includes(req.user.role)) {
+      const onlyAdmin = allowedRoles.length === 1 && allowedRoles[0] === 'admin';
       res.status(403).json({
         error: {
           code: 'FORBIDDEN',
-          message: 'Akses ditolak: fitur ini hanya tersedia untuk role Admin.',
+          message: onlyAdmin
+            ? 'Akses ditolak: fitur ini hanya tersedia untuk role Admin.'
+            : 'Akses ditolak: role Anda tidak memiliki izin untuk mengakses fitur ini.',
         },
       });
       return;

@@ -1,0 +1,755 @@
+import ExcelJS from 'exceljs';
+import Papa from 'papaparse';
+import type {
+  CxColumnMapping,
+  CxTicketRecord,
+  SpreadsheetColumn,
+} from '../types/domain.js';
+
+const HEADER_HINT_PATTERN =
+  /\b(timestamp|tanggal|tgl|waktu|date|nama|name|id|tiket|ticket|site|status|jenis|kategori|category|layanan|hp|telepon|phone|alasan|no)\b/i;
+
+const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+
+export function sanitizeSpreadsheetFormulaValue(value: string): string {
+  if (!value) return '';
+  if (FORMULA_PREFIX_RE.test(value)) {
+    return `'${value}`;
+  }
+  return value;
+}
+
+function cleanCellText(value: string): string {
+  return value.replace(/\u0000/g, '').trim();
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function formatExcelDate(date: Date): string {
+  if (Number.isNaN(date.getTime())) return '';
+  const y = date.getUTCFullYear();
+  const m = pad2(date.getUTCMonth() + 1);
+  const d = pad2(date.getUTCDate());
+  const hh = date.getUTCHours();
+  const mm = date.getUTCMinutes();
+  const ss = date.getUTCSeconds();
+  if (hh === 0 && mm === 0 && ss === 0) {
+    return `${y}-${m}-${d}`;
+  }
+  return `${y}-${m}-${d} ${pad2(hh)}:${pad2(mm)}:${pad2(ss)}`;
+}
+
+export function normalizeExcelCellValue(value: ExcelJS.CellValue): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return cleanCellText(value);
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
+  if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
+  if (value instanceof Date) return formatExcelDate(value);
+
+  if (typeof value === 'object') {
+    if ('richText' in value && Array.isArray(value.richText)) {
+      return cleanCellText(value.richText.map((part) => part.text ?? '').join(''));
+    }
+    if ('text' in value && typeof value.text === 'string') {
+      return cleanCellText(value.text);
+    }
+    if ('result' in value) {
+      return normalizeExcelCellValue(value.result as ExcelJS.CellValue);
+    }
+    if ('error' in value && typeof value.error === 'string') {
+      return cleanCellText(value.error);
+    }
+  }
+
+  return cleanCellText(String(value));
+}
+
+function findEffectiveColumnCount(matrix: string[][]): number {
+  const maxWidth = matrix.reduce((max, row) => Math.max(max, row.length), 0);
+  for (let col = maxWidth - 1; col >= 0; col -= 1) {
+    if (matrix.some((row) => cleanCellText(row[col] ?? '').length > 0)) {
+      return col + 1;
+    }
+  }
+  return 0;
+}
+
+function detectHeaderRowIndex(rows: string[][], effectiveCols: number): number {
+  if (rows.length <= 1 || effectiveCols <= 2) return 0;
+  const scanLimit = Math.min(rows.length - 1, 10);
+  const countFilled = (row: string[]) => {
+    let c = 0;
+    for (let i = 0; i < effectiveCols; i += 1) {
+      if (cleanCellText(row[i] ?? '').length > 0) c += 1;
+    }
+    return c;
+  };
+  const threshold = Math.max(2, Math.ceil(effectiveCols * 0.55));
+  if (countFilled(rows[0] ?? []) >= threshold) return 0;
+
+  let bestIndex = 0;
+  let bestScore = -1;
+  for (let idx = 0; idx <= scanLimit; idx += 1) {
+    const row = rows[idx] ?? [];
+    const filled = countFilled(row);
+    if (filled < 2) continue;
+    let bonus = 0;
+    let penalty = 0;
+    for (let col = 0; col < effectiveCols; col += 1) {
+      const cell = cleanCellText(row[col] ?? '');
+      if (!cell) continue;
+      if (HEADER_HINT_PATTERN.test(cell)) bonus += 2;
+      if (/^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}/.test(cell)) penalty += 3;
+    }
+    const score = filled * 3 + bonus - penalty;
+    if (score > bestScore && filled >= threshold) {
+      bestScore = score;
+      bestIndex = idx;
+    }
+  }
+  return bestIndex;
+}
+
+function buildParsedResultFromMatrix(
+  matrix: string[][],
+  sheetNames: string[],
+  activeSheetName: string,
+): ParsedExcelWorksheetResult {
+  if (matrix.length === 0) {
+    return {
+      sheetNames,
+      activeSheetName,
+      columns: [],
+      rows: [],
+      suggestedMapping: {},
+    };
+  }
+
+  const effectiveCols = findEffectiveColumnCount(matrix);
+  if (effectiveCols === 0) {
+    return {
+      sheetNames,
+      activeSheetName,
+      columns: [],
+      rows: [],
+      suggestedMapping: {},
+    };
+  }
+
+  const headerIdx = detectHeaderRowIndex(matrix, effectiveCols);
+  const headerRow = matrix[headerIdx] ?? [];
+  const dataRows = matrix.slice(headerIdx + 1);
+
+  const labelCounts = new Map<string, number>();
+  const columns: SpreadsheetColumn[] = [];
+  for (let idx = 0; idx < effectiveCols; idx += 1) {
+    const rawLabel = cleanCellText(headerRow[idx] ?? '');
+    const isUnnamed = rawLabel.length === 0;
+    const baseLabel = isUnnamed ? `Kolom ${idx + 1}` : rawLabel;
+    const count = (labelCounts.get(baseLabel) ?? 0) + 1;
+    labelCounts.set(baseLabel, count);
+    columns.push({
+      key: `col_${idx}`,
+      label: count > 1 ? `${baseLabel} (${count})` : baseLabel,
+      rawLabel,
+      index: idx,
+      isUnnamed,
+    });
+  }
+
+  const rows = dataRows.map((arr, index) => {
+    const cells: Record<string, string> = {};
+    for (const col of columns) {
+      cells[col.key] = cleanCellText(arr[col.index] ?? '');
+    }
+    return {
+      rowNumber: index + 1,
+      cells,
+    };
+  });
+
+  return {
+    sheetNames,
+    activeSheetName,
+    columns,
+    rows,
+    suggestedMapping: suggestColumnMapping(columns),
+  };
+}
+
+export function suggestColumnMapping(columns: SpreadsheetColumn[]): CxColumnMapping {
+  const norm = (label: string) => label.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  const findByNormalized = (
+    checks: Array<(n: string, raw: string) => boolean>,
+    excludeKeys: Set<string>,
+  ): string | null => {
+    for (const check of checks) {
+      const found = columns.find(
+        (col) => !excludeKeys.has(col.key) && check(norm(col.label), col.label.toLowerCase()),
+      );
+      if (found) return found.key;
+    }
+    return null;
+  };
+
+  const used = new Set<string>();
+
+  const ticketNoKey = findByNormalized(
+    [
+      (n) => n === 'idtiket' || n === 'notiket' || n === 'nomortiket',
+      (n) => n === 'idpermohonan',
+      (n) => n === 'idpermohonanproduk',
+      (n) => n.includes('tiket') || n.includes('ticket'),
+      (n) => n.includes('permohonan') || n === 'idinsiden' || n === 'idpelanggan',
+    ],
+    used,
+  );
+  if (ticketNoKey) used.add(ticketNoKey);
+
+  const customerPhoneKey = findByNormalized(
+    [
+      (n) => n === 'teleponhp' || n === 'nohp' || n === 'nomorhp',
+      (n) => n === 'telepon' || n === 'telp' || n.includes('whatsapp'),
+      (n) => n.includes('telepon') || n.includes('phone') || n.includes('kontak'),
+    ],
+    used,
+  );
+  if (customerPhoneKey) used.add(customerPhoneKey);
+
+  const categoryKey = findByNormalized(
+    [
+      (n) => n === 'tipemutasi' || n === 'namakelompok' || n === 'namakondisi',
+      (n) => n === 'kategori' || n === 'category' || n === 'tipetiket',
+      (n) => n.includes('kategori') || n.includes('layanan') || n.includes('mutasi'),
+      (n) => n === 'namaproduk' || n === 'produk',
+    ],
+    used,
+  );
+  if (categoryKey) used.add(categoryKey);
+
+  const dateKey = findByNormalized(
+    [
+      (n) => n === 'waktulapor',
+      (n) => n === 'tanggalaktivasi',
+      (n) => n === 'tanggalpermohonan' || n === 'tanggalinsiden' || n === 'timestamp' || n === 'tanggal',
+      (n) => n.startsWith('tanggal') || n.startsWith('waktu') || n.includes('date'),
+    ],
+    used,
+  );
+  if (dateKey) used.add(dateKey);
+
+  const customerNameKey = findByNormalized(
+    [
+      (n) => n === 'namapelanggan' || n === 'namacustomer' || n === 'customername',
+      (n) => n === 'nama',
+      (n) =>
+        (n.includes('customer') || n.includes('pelanggan')) &&
+        !n.includes('id') &&
+        !n.includes('latlong') &&
+        !n.includes('provinsi') &&
+        !n.includes('kabupaten') &&
+        !n.includes('kecamatan') &&
+        !n.includes('kelurahan') &&
+        !n.includes('segmen') &&
+        !n.includes('stopclock'),
+    ],
+    used,
+  );
+
+  return {
+    ticketNoKey,
+    customerNameKey,
+    customerPhoneKey,
+    categoryKey,
+    dateKey,
+  };
+}
+
+export interface ParsedExcelWorksheetResult {
+  sheetNames: string[];
+  activeSheetName: string;
+  columns: SpreadsheetColumn[];
+  rows: Array<{ rowNumber: number; cells: Record<string, string> }>;
+  suggestedMapping: CxColumnMapping;
+}
+
+export interface CombinedExcelFileInput {
+  fileName: string;
+  sourceLabel?: string;
+  parsed: ParsedExcelWorksheetResult;
+}
+
+function inferCombinedSourceLabel(
+  fileName: string,
+  parsed: ParsedExcelWorksheetResult,
+  explicitLabel?: string,
+): string {
+  if (explicitLabel?.trim()) return explicitLabel.trim();
+  const lowerName = fileName.toLowerCase();
+  const normHeaders = new Set(
+    parsed.columns.map((c) => c.label.toLowerCase().replace(/[^a-z0-9]/g, '')),
+  );
+  if (
+    lowerName.includes('installation') ||
+    normHeaders.has('idpermohonan') ||
+    normHeaders.has('idpermohonanproduk')
+  ) {
+    return 'Installation List';
+  }
+  if (
+    lowerName.includes('ticketing') ||
+    normHeaders.has('idtiket') ||
+    normHeaders.has('idinsiden')
+  ) {
+    return 'List Ticketing Retail';
+  }
+  return fileName.replace(/\.(xlsx|xls|csv|tsv)$/i, '') || 'Excel Upload';
+}
+
+const UNIFIED_COMBINED_COLUMNS: Array<{
+  label: string;
+  candidates: string[];
+}> = [
+  { label: 'Sumber Data', candidates: [] },
+  {
+    label: 'No Tiket / Permohonan',
+    candidates: ['idtiket', 'notiket', 'nomortiket', 'idpermohonan', 'idpermohonanproduk'],
+  },
+  {
+    label: 'ID Pelanggan / Produk',
+    candidates: ['idpelanggan', 'idpermohonanproduk', 'idpln', 'idinsiden'],
+  },
+  {
+    label: 'Nama Customer',
+    candidates: ['namapelanggan', 'namacustomer', 'customername', 'nama'],
+  },
+  {
+    label: 'No Telepon',
+    candidates: ['teleponhp', 'nohp', 'nomorhp', 'telepon', 'telp'],
+  },
+  {
+    label: 'Kategori',
+    candidates: ['tipemutasi', 'namakelompok', 'kategori', 'category', 'tipetiket'],
+  },
+  {
+    label: 'Kondisi / Status PA',
+    candidates: ['namakondisi', 'statuspa'],
+  },
+  {
+    label: 'Produk',
+    candidates: ['namaproduk', 'produk'],
+  },
+  {
+    label: 'SBU',
+    candidates: ['namasbu', 'sbu'],
+  },
+  {
+    label: 'KP',
+    candidates: ['namakp', 'kp'],
+  },
+  {
+    label: 'Status Sumber',
+    candidates: ['statuspermohonan', 'status'],
+  },
+  {
+    label: 'Tanggal',
+    candidates: ['tanggalaktivasi', 'waktulapor', 'tanggalpermohonan', 'tanggalinsiden'],
+  },
+  {
+    label: 'Sumber Channel',
+    candidates: ['sumberpermohonan', 'namasumber'],
+  },
+  {
+    label: 'Mitra',
+    candidates: ['namamitra'],
+  },
+  {
+    label: 'Petugas Lapangan',
+    candidates: ['namapetugaslapangan', 'petugaslapangan'],
+  },
+  {
+    label: 'Kota / Kabupaten',
+    candidates: ['kabupaten', 'kabupatenpelanggan'],
+  },
+  {
+    label: 'Keterangan / Isi Laporan',
+    candidates: ['isilaporan', 'keteranganpermohonan', 'penyebabdetail', 'alasan'],
+  },
+];
+
+export function combineParsedExcelWorksheets(
+  inputs: CombinedExcelFileInput[],
+): ParsedExcelWorksheetResult {
+  if (inputs.length === 0) {
+    return {
+      sheetNames: [],
+      activeSheetName: '',
+      columns: [],
+      rows: [],
+      suggestedMapping: {},
+    };
+  }
+  if (inputs.length === 1) {
+    return inputs[0]!.parsed;
+  }
+
+  const normLabel = (label: string) => label.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  // Build unified leading columns + deduplicated union of all raw columns
+  const columns: SpreadsheetColumn[] = [];
+  const rawNormToColKey = new Map<string, string>();
+
+  for (let i = 0; i < UNIFIED_COMBINED_COLUMNS.length; i += 1) {
+    const def = UNIFIED_COMBINED_COLUMNS[i]!;
+    columns.push({
+      key: `col_${i}`,
+      label: def.label,
+      rawLabel: def.label,
+      index: i,
+      isUnnamed: false,
+    });
+  }
+
+  for (const item of inputs) {
+    for (const srcCol of item.parsed.columns) {
+      const n = normLabel(srcCol.label);
+      if (!n || rawNormToColKey.has(n)) continue;
+      // Avoid duplicating exact unified label names
+      if (UNIFIED_COMBINED_COLUMNS.some((u) => normLabel(u.label) === n)) continue;
+
+      const idx = columns.length;
+      const key = `col_${idx}`;
+      rawNormToColKey.set(n, key);
+      columns.push({
+        key,
+        label: srcCol.label,
+        rawLabel: srcCol.rawLabel,
+        index: idx,
+        isUnnamed: srcCol.isUnnamed,
+      });
+    }
+  }
+
+  const combinedRows: Array<{ rowNumber: number; cells: Record<string, string> }> = [];
+  let rowCounter = 0;
+
+  for (const item of inputs) {
+    const sourceLabel = inferCombinedSourceLabel(item.fileName, item.parsed, item.sourceLabel);
+    const srcColByNorm = new Map<string, string>();
+    for (const srcCol of item.parsed.columns) {
+      const n = normLabel(srcCol.label);
+      if (n && !srcColByNorm.has(n)) {
+        srcColByNorm.set(n, srcCol.key);
+      }
+    }
+
+    for (const srcRow of item.parsed.rows) {
+      rowCounter += 1;
+      const cells: Record<string, string> = {};
+
+      // 1. Unified columns (col_0 .. col_16)
+      cells.col_0 = sourceLabel;
+      for (let i = 1; i < UNIFIED_COMBINED_COLUMNS.length; i += 1) {
+        const def = UNIFIED_COMBINED_COLUMNS[i]!;
+        let resolvedVal = '';
+        for (const cand of def.candidates) {
+          const srcKey = srcColByNorm.get(cand);
+          if (srcKey) {
+            const v = (srcRow.cells[srcKey] ?? '').trim();
+            if (v && v !== '-') {
+              resolvedVal = v;
+              break;
+            }
+          }
+        }
+        cells[`col_${i}`] = resolvedVal;
+      }
+
+      // 2. Preserved raw columns
+      for (const srcCol of item.parsed.columns) {
+        const n = normLabel(srcCol.label);
+        const destKey = n ? rawNormToColKey.get(n) : undefined;
+        if (destKey) {
+          cells[destKey] = srcRow.cells[srcCol.key] ?? '';
+        }
+      }
+
+      combinedRows.push({
+        rowNumber: rowCounter,
+        cells,
+      });
+    }
+  }
+
+  return {
+    sheetNames: inputs.flatMap((i) => i.parsed.sheetNames),
+    activeSheetName: `Combined (${inputs.length} Files)`.slice(0, 175),
+    columns,
+    rows: combinedRows,
+    suggestedMapping: {
+      ticketNoKey: 'col_1',
+      customerNameKey: 'col_3',
+      customerPhoneKey: 'col_4',
+      categoryKey: 'col_5',
+      dateKey: 'col_11',
+    },
+  };
+}
+
+function isZipXlsxBuffer(buffer: Buffer): boolean {
+  return (
+    buffer.length >= 4 &&
+    buffer[0] === 0x50 &&
+    buffer[1] === 0x4b &&
+    (buffer[2] === 0x03 || buffer[2] === 0x05)
+  );
+}
+
+function isLegacyOle2XlsBuffer(buffer: Buffer): boolean {
+  return (
+    buffer.length >= 8 &&
+    buffer[0] === 0xd0 &&
+    buffer[1] === 0xcf &&
+    buffer[2] === 0x11 &&
+    buffer[3] === 0xe0 &&
+    buffer[4] === 0xa1 &&
+    buffer[5] === 0xb1 &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0xe1
+  );
+}
+
+function decodeTextSpreadsheetBuffer(buffer: Buffer): string {
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+    return buffer.subarray(2).toString('utf16le').replace(/\u0000/g, '');
+  }
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    const swapped = Buffer.allocUnsafe(buffer.length - 2);
+    for (let i = 2; i + 1 < buffer.length; i += 2) {
+      swapped[i - 2] = buffer[i + 1]!;
+      swapped[i - 1] = buffer[i]!;
+    }
+    return swapped.toString('utf16le').replace(/\u0000/g, '');
+  }
+  if (
+    buffer.length >= 3 &&
+    buffer[0] === 0xef &&
+    buffer[1] === 0xbb &&
+    buffer[2] === 0xbf
+  ) {
+    return buffer.subarray(3).toString('utf8').replace(/\u0000/g, '');
+  }
+  // Heuristic UTF-16LE without BOM
+  const sampleLimit = Math.min(buffer.length, 200);
+  let nullOddCount = 0;
+  for (let i = 1; i < sampleLimit; i += 2) {
+    if (buffer[i] === 0) nullOddCount += 1;
+  }
+  if (sampleLimit >= 8 && nullOddCount > sampleLimit * 0.25) {
+    return buffer.toString('utf16le').replace(/\u0000/g, '');
+  }
+  return buffer.toString('utf8').replace(/\u0000/g, '');
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'");
+}
+
+function parseHtmlTableMatrix(html: string): string[][] {
+  const matrix: string[][] = [];
+  const rowMatches = html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi);
+  for (const rowMatch of rowMatches) {
+    const rowHtml = rowMatch[1] ?? '';
+    const cells: string[] = [];
+    const cellMatches = rowHtml.matchAll(/<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi);
+    for (const cellMatch of cellMatches) {
+      const stripped = decodeHtmlEntities((cellMatch[1] ?? '').replace(/<[^>]+>/g, ' '));
+      cells.push(cleanCellText(stripped));
+    }
+    if (cells.some((c) => c.length > 0)) {
+      matrix.push(cells);
+    }
+  }
+  return matrix;
+}
+
+export async function parseXlsxBuffer(
+  buffer: Buffer,
+  requestedSheetName?: string,
+): Promise<ParsedExcelWorksheetResult> {
+  if (isZipXlsxBuffer(buffer)) {
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+
+    const sheetNames = workbook.worksheets.map((ws) => ws.name);
+    if (sheetNames.length === 0) {
+      throw new Error('File Excel tidak memiliki worksheet.');
+    }
+
+    const targetWs =
+      (requestedSheetName
+        ? workbook.worksheets.find((ws) => ws.name === requestedSheetName)
+        : undefined) ?? workbook.worksheets[0]!;
+
+    const matrix: string[][] = [];
+    const maxRow = targetWs.rowCount;
+    const maxCol = targetWs.columnCount;
+
+    for (let r = 1; r <= maxRow; r += 1) {
+      const row = targetWs.getRow(r);
+      const values: string[] = [];
+      for (let c = 1; c <= maxCol; c += 1) {
+        values.push(normalizeExcelCellValue(row.getCell(c).value));
+      }
+      if (values.some((cell) => cell.length > 0)) {
+        matrix.push(values);
+      }
+    }
+
+    return buildParsedResultFromMatrix(matrix, sheetNames, targetWs.name);
+  }
+
+  if (isLegacyOle2XlsBuffer(buffer)) {
+    throw new Error(
+      'File .xls berformat binary Excel 97-2003 (BIFF8). Silakan simpan ulang sebagai .xlsx atau gunakan export tab/CSV.',
+    );
+  }
+
+  const decoded = decodeTextSpreadsheetBuffer(buffer);
+  const head = decoded.trimStart().slice(0, 512).toLowerCase();
+  if (head.startsWith('<html') || head.startsWith('<!doctype html') || head.startsWith('<table')) {
+    const htmlMatrix = parseHtmlTableMatrix(decoded);
+    const sheetName = requestedSheetName || 'Sheet1';
+    return buildParsedResultFromMatrix(htmlMatrix, [sheetName], sheetName);
+  }
+
+  const parsed = Papa.parse<string[]>(decoded, {
+    header: false,
+    skipEmptyLines: 'greedy',
+    dynamicTyping: false,
+    delimitersToGuess: ['\t', ',', ';', '|'],
+  });
+
+  const matrix = parsed.data.filter((row) =>
+    row.some((cell) => cleanCellText(cell ?? '').length > 0),
+  );
+  const sheetName = requestedSheetName || 'Sheet1';
+  return buildParsedResultFromMatrix(matrix, [sheetName], sheetName);
+}
+
+const SERVICE_TYPE_LABELS: Record<string, string> = {
+  keluhan: 'Keluhan',
+  new_activation: 'New Activation',
+};
+
+const CALL_STATUS_LABELS: Record<string, string> = {
+  pending: 'Belum Dihubungi',
+  callback: 'Callback',
+  completed: 'Selesai',
+};
+
+const CALL_OUTCOME_LABELS: Record<string, string> = {
+  tersambung: 'Tersambung',
+  tidak_diangkat: 'Tidak Diangkat',
+  sibuk: 'Sibuk',
+  nomor_salah: 'Nomor Salah / Tidak Aktif',
+  minta_callback: 'Minta Callback',
+};
+
+const CONFORMITY_LABELS: Record<string, string> = {
+  sesuai: 'Sesuai',
+  tidak_sesuai: 'Tidak Sesuai',
+  belum_terkonfirmasi: 'Belum Terkonfirmasi',
+};
+
+function buildExportMatrix(
+  tickets: CxTicketRecord[],
+  extraColumns: SpreadsheetColumn[],
+): { headers: string[]; rows: string[][] } {
+  const fixedHeaders = [
+    'Batch',
+    'No Tiket',
+    'Nama Customer',
+    'No Telepon',
+    'Kategori Sumber',
+    'Agent CX',
+    'Status Antrean',
+    'Jenis Layanan',
+    'Status Panggilan',
+    'Kesesuaian',
+    'Alasan Ketidaksesuaian',
+    'Catatan Agent',
+    'Jadwal Callback',
+    'Waktu Submit',
+  ];
+  const headers = [...fixedHeaders, ...extraColumns.map((c) => c.label)];
+
+  const rows = tickets.map((ticket) => {
+    const fixedValues = [
+      ticket.batchName ?? ticket.batchId,
+      ticket.ticketNo ?? '',
+      ticket.customerName ?? '',
+      ticket.customerPhone ?? '',
+      ticket.sourceCategory ?? '',
+      ticket.assignedToName ?? '',
+      CALL_STATUS_LABELS[ticket.callStatus] ?? ticket.callStatus,
+      ticket.serviceType ? (SERVICE_TYPE_LABELS[ticket.serviceType] ?? ticket.serviceType) : '',
+      ticket.callOutcome ? (CALL_OUTCOME_LABELS[ticket.callOutcome] ?? ticket.callOutcome) : '',
+      ticket.conformityStatus
+        ? (CONFORMITY_LABELS[ticket.conformityStatus] ?? ticket.conformityStatus)
+        : '',
+      ticket.discrepancyReason ?? '',
+      ticket.agentNotes ?? '',
+      ticket.callbackAt ?? '',
+      ticket.formSubmittedAt ?? '',
+    ];
+    const dynamicValues = extraColumns.map((col) => ticket.cells[col.key] ?? '');
+    return [...fixedValues, ...dynamicValues].map((v) => sanitizeSpreadsheetFormulaValue(v));
+  });
+
+  return { headers, rows };
+}
+
+export async function buildCxResultsWorkbook(
+  tickets: CxTicketRecord[],
+  extraColumns: SpreadsheetColumn[],
+): Promise<Buffer> {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('Hasil Pengisian CX');
+  const { headers, rows } = buildExportMatrix(tickets, extraColumns);
+
+  const headerRow = sheet.addRow(headers);
+  headerRow.font = { bold: true };
+
+  for (const row of rows) {
+    sheet.addRow(row);
+  }
+
+  sheet.columns.forEach((col) => {
+    col.width = 20;
+  });
+
+  const arrayBuffer = await workbook.xlsx.writeBuffer();
+  return Buffer.from(arrayBuffer);
+}
+
+export function buildCxResultsCsv(
+  tickets: CxTicketRecord[],
+  extraColumns: SpreadsheetColumn[],
+): string {
+  const { headers, rows } = buildExportMatrix(tickets, extraColumns);
+  const csv = Papa.unparse({
+    fields: headers.map((h) => sanitizeSpreadsheetFormulaValue(h)),
+    data: rows,
+  });
+  return `\uFEFF${csv}`;
+}

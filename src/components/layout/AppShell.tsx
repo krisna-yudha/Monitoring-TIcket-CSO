@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
   ChevronRight,
+  Headphones,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useOptionalAuth } from '../../context/AuthContext';
 import { useSpreadsheet } from '../../context/SpreadsheetContext';
+import { isCxMenuPath } from '../../utils/cxLabels';
 import { StatusBadge } from '../ui/StatusBadge';
 
 interface NavItem {
@@ -32,6 +34,13 @@ const NAV_ITEMS: NavItem[] = [
     mobileLabel: 'Dashboard',
     icon: LayoutDashboard,
     description: 'Ringkasan metrik koneksi dan aktivitas sinkronisasi',
+  },
+  {
+    to: '/cx-monitoring',
+    label: 'Monitoring CX',
+    mobileLabel: 'CX',
+    icon: Headphones,
+    description: 'Pantau KPI, hasil pengisian call, dan status On-Duty tim Agent Customer Experience',
   },
   {
     to: '/viewer',
@@ -64,6 +73,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const onCxRoute = isCxMenuPath(pathname);
 
   const currentNav =
     NAV_ITEMS.find((item) => {
@@ -238,13 +248,22 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <MonitorCheck className="h-4 w-4 text-primary" aria-hidden="true" />
                   <span>Buka Tampilan CSO</span>
                 </NavLink>
+                <NavLink
+                  to="/agent"
+                  onClick={() => setMobileDrawerOpen(false)}
+                  className="flex min-h-10 items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold text-text-primary hover:bg-slate-100"
+                >
+                  <Headphones className="h-4 w-4 text-primary" aria-hidden="true" />
+                  <span>Buka Tampilan Agent</span>
+                </NavLink>
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2">
                   <div className="min-w-0">
                     <p className="truncate text-xs font-semibold text-text-primary">
                       {auth.user.name}
                     </p>
-                    <p className="truncate text-[11px] uppercase text-text-secondary">
-                      {auth.user.role}
+                    <p className="truncate text-[11px] text-text-secondary">
+                      <span className="uppercase">{auth.user.role}</span>
+                      {auth.user.subRole ? ` • ${auth.user.subRole}` : ''}
                     </p>
                   </div>
                   <button
@@ -291,7 +310,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
-              {connections.length > 1 ? (
+              {!onCxRoute && connections.length > 1 ? (
                 <select
                   aria-label="Pilih spreadsheet aktif"
                   value={activeConnection?.id ?? ''}
@@ -306,7 +325,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </select>
               ) : null}
 
-              {activeConnection ? (
+              {!onCxRoute && activeConnection ? (
                 <>
                   <div className="hidden items-center gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs md:flex">
                     <span className="font-medium text-text-secondary">Auto-sync:</span>
@@ -347,6 +366,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <MonitorCheck className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
                     <span>Mode CSO</span>
                   </NavLink>
+                  <NavLink
+                    to="/agent"
+                    title="Lihat dashboard khusus Agent Customer Experience"
+                    className="hidden min-h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-slate-100 sm:inline-flex"
+                  >
+                    <Headphones className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                    <span>Mode Agent</span>
+                  </NavLink>
                   <button
                     type="button"
                     onClick={() => void auth.logout()}
@@ -383,7 +410,9 @@ export function AppShell({ children }: { children: ReactNode }) {
               : 'SheetSync • Integrasi Google Spreadsheet CSV (Client-Only Mode)'}
           </span>
           <span>
-            {auth?.user ? `Masuk sebagai ${auth.user.name} (${auth.user.role.toUpperCase()})` : 'Siap kompatibel REST API'}
+            {auth?.user
+              ? `Masuk sebagai ${auth.user.name} (${auth.user.role.toUpperCase()}${auth.user.subRole ? ` • ${auth.user.subRole}` : ''})`
+              : 'Siap kompatibel REST API'}
           </span>
         </footer>
       </div>
@@ -391,7 +420,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Navigasi mobile"
-        className="fixed right-0 bottom-0 left-0 z-40 grid grid-cols-3 border-t border-border bg-white/95 backdrop-blur-xs md:hidden"
+        className="fixed right-0 bottom-0 left-0 z-40 grid grid-cols-4 border-t border-border bg-white/95 backdrop-blur-xs md:hidden"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;

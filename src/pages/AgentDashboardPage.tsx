@@ -1,0 +1,393 @@
+import { useState } from 'react';
+import {
+  Link,
+  Navigate,
+  NavLink,
+  Route,
+  Routes,
+  useLocation,
+} from 'react-router-dom';
+import {
+  ArrowLeft,
+  ClipboardList,
+  Headphones,
+  Inbox,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Power,
+  Send,
+  Upload,
+  X,
+} from 'lucide-react';
+import { CxOverviewPanel } from '../components/cx/CxOverviewPanel';
+import { useOptionalAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import { apiClient, ApiClientError } from '../services/api/apiClient';
+import { CxBucketPage } from './cx/CxBucketPage';
+import { CxDistributionPage } from './cx/CxDistributionPage';
+import { CxResultsPage } from './cx/CxResultsPage';
+import { CxUploadEliminationPage } from './cx/CxUploadEliminationPage';
+
+interface CxNavItem {
+  subPath: string;
+  label: string;
+  mobileLabel: string;
+  icon: typeof LayoutDashboard;
+  description: string;
+}
+
+const CX_NAV_ITEMS: CxNavItem[] = [
+  {
+    subPath: '',
+    label: 'Dashboard CX',
+    mobileLabel: 'Dashboard',
+    icon: LayoutDashboard,
+    description: 'Ringkasan pipeline & progres call tim CX',
+  },
+  {
+    subPath: '/upload',
+    label: 'Upload & Eliminasi',
+    mobileLabel: 'Upload',
+    icon: Upload,
+    description: 'Gabungkan Excel & saring data tiket',
+  },
+  {
+    subPath: '/distribution',
+    label: 'Distribution',
+    mobileLabel: 'Distribusi',
+    icon: Send,
+    description: 'Bagi tiket ke Agent On-Duty & reassign',
+  },
+  {
+    subPath: '/bucket',
+    label: 'Bucket Saya',
+    mobileLabel: 'Bucket',
+    icon: Inbox,
+    description: 'Antrean call & form verifikasi',
+  },
+  {
+    subPath: '/results',
+    label: 'Hasil Pengisian',
+    mobileLabel: 'Hasil',
+    icon: ClipboardList,
+    description: 'Rekap hasil kerja tim & ekspor laporan',
+  },
+];
+
+export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
+  const { pathname } = useLocation();
+  const auth = useOptionalAuth();
+  const { showToast } = useToast();
+  const user = auth?.user ?? null;
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [togglingDuty, setTogglingDuty] = useState(false);
+
+  const toRoute = (subPath: string) => {
+    if (!subPath) return basePath || '/';
+    return `${basePath}${subPath}`;
+  };
+
+  const currentNav =
+    CX_NAV_ITEMS.find((item) => {
+      const full = toRoute(item.subPath);
+      if (!item.subPath) {
+        return pathname === full || pathname === `${full}/`;
+      }
+      return pathname.startsWith(full);
+    }) ?? CX_NAV_ITEMS[0];
+
+  const subRoleLabel = user?.subRole?.trim() || 'Agent Customer Experience';
+
+  const handleToggleDuty = async () => {
+    if (!user || user.role !== 'agent') return;
+    setTogglingDuty(true);
+    try {
+      const nextDuty = !user.isOnDuty;
+      const res = await apiClient.cxToggleDuty(nextDuty);
+      auth?.updateCurrentUser((prev) =>
+        prev ? { ...prev, isOnDuty: res.user.isOnDuty } : prev,
+      );
+      showToast({
+        title: res.user.isOnDuty ? 'Status Anda sekarang On-Duty' : 'Status Anda sekarang Off-Duty',
+        description: res.user.isOnDuty
+          ? 'Akun Anda aktif menerima distribusi tiket baru.'
+          : 'Akun Anda dikecualikan sementara dari distribusi otomatis.',
+        tone: res.user.isOnDuty ? 'success' : 'info',
+      });
+    } catch (err) {
+      const msg = err instanceof ApiClientError ? err.message : 'Gagal mengubah status Duty.';
+      showToast({ title: 'Gagal', description: msg, tone: 'error' });
+    } finally {
+      setTogglingDuty(false);
+    }
+  };
+
+  return (
+    <div className="flex min-h-screen bg-background text-text-primary">
+      {/* Desktop Sidebar */}
+      <aside
+        aria-label="Navigasi Customer Experience"
+        className={`hidden lg:flex lg:shrink-0 lg:flex-col lg:border-r lg:border-border lg:bg-white transition-all duration-200 ${
+          sidebarCollapsed ? 'lg:w-19' : 'lg:w-64'
+        }`}
+      >
+        <div className="flex h-16 items-center justify-between border-b border-border px-4">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary text-white shadow-xs">
+              <Headphones className="h-5 w-5" aria-hidden="true" />
+            </div>
+            {!sidebarCollapsed ? (
+              <div className="min-w-0">
+                <p className="truncate text-sm font-bold tracking-tight text-text-primary">
+                  Menu CX
+                </p>
+                <p className="truncate text-[11px] text-text-secondary">{subRoleLabel}</p>
+              </div>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((prev) => !prev)}
+            aria-label={sidebarCollapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'}
+            className="rounded-lg p-1.5 text-text-secondary transition-colors hover:bg-slate-100 hover:text-text-primary"
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+
+        <nav className="flex-1 space-y-1 p-3">
+          {CX_NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const target = toRoute(item.subPath);
+            return (
+              <NavLink
+                key={target}
+                to={target}
+                end={!item.subPath}
+                title={sidebarCollapsed ? item.label : undefined}
+                className={({ isActive }) =>
+                  `flex min-h-10.5 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                    isActive
+                      ? 'bg-primary/10 text-blue-700'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-text-primary'
+                  } ${sidebarCollapsed ? 'justify-center px-2' : ''}`
+                }
+              >
+                <Icon className="h-4.5 w-4.5 shrink-0" aria-hidden="true" />
+                {!sidebarCollapsed ? <span className="truncate">{item.label}</span> : null}
+              </NavLink>
+            );
+          })}
+        </nav>
+
+        {!sidebarCollapsed && user ? (
+          <div className="border-t border-border p-3.5">
+            <div className="rounded-xl border border-border bg-background p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-text-secondary">
+                Agent Aktif
+              </p>
+              <p className="mt-1 truncate text-xs font-semibold text-text-primary">{user.name}</p>
+              <p className="truncate text-[11px] text-text-secondary">{subRoleLabel}</p>
+            </div>
+          </div>
+        ) : null}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileDrawerOpen ? (
+        <div
+          className="fixed inset-0 z-50 lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu navigasi CX"
+        >
+          <div
+            className="fixed inset-0 bg-slate-900/45"
+            onClick={() => setMobileDrawerOpen(false)}
+          />
+          <aside className="fixed inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r border-border bg-white shadow-xl">
+            <div className="flex h-16 items-center justify-between border-b border-border px-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-white">
+                  <Headphones className="h-4.5 w-4.5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-text-primary">Menu CX</p>
+                  <p className="truncate text-[11px] text-text-secondary">{subRoleLabel}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(false)}
+                aria-label="Tutup menu"
+                className="rounded-lg p-1.5 text-text-secondary hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+            <nav className="flex-1 space-y-1 p-3">
+              {CX_NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const target = toRoute(item.subPath);
+                return (
+                  <NavLink
+                    key={target}
+                    to={target}
+                    end={!item.subPath}
+                    onClick={() => setMobileDrawerOpen(false)}
+                    className={({ isActive }) =>
+                      `flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium ${
+                        isActive
+                          ? 'bg-primary/10 text-blue-700'
+                          : 'text-slate-600 hover:bg-slate-100 hover:text-text-primary'
+                      }`
+                    }
+                  >
+                    <Icon className="h-4.5 w-4.5 shrink-0" aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </NavLink>
+                );
+              })}
+            </nav>
+          </aside>
+        </div>
+      ) : null}
+
+      {/* Main Column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 border-b border-border bg-white/95 backdrop-blur-xs">
+          <div className="flex h-14 items-center justify-between gap-3 px-4 sm:h-16 sm:px-6">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(true)}
+                aria-label="Buka menu navigasi"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border text-slate-600 hover:bg-slate-50 lg:hidden"
+              >
+                <Menu className="h-5 w-5" aria-hidden="true" />
+              </button>
+
+              <div className="min-w-0">
+                <p className="truncate text-sm font-bold text-text-primary sm:text-base">
+                  {currentNav.label}
+                </p>
+                <p className="hidden truncate text-[11px] text-text-secondary sm:block">
+                  Customer Experience • {subRoleLabel}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              {user?.role === 'agent' ? (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleDuty()}
+                  disabled={togglingDuty}
+                  aria-pressed={Boolean(user.isOnDuty)}
+                  className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
+                    user.isOnDuty
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                      : 'border-border bg-slate-50 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <Power
+                    className={`h-3.5 w-3.5 ${user.isOnDuty ? 'text-success' : 'text-slate-400'}`}
+                    aria-hidden="true"
+                  />
+                  <span>{user.isOnDuty ? 'On-Duty' : 'Off-Duty'}</span>
+                </button>
+              ) : null}
+
+              {user?.role === 'admin' ? (
+                <Link
+                  to="/"
+                  className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-primary/30 bg-primary/5 px-2.5 text-xs font-medium text-primary hover:bg-primary/10"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Panel Admin</span>
+                </Link>
+              ) : null}
+
+              {user ? (
+                <div className="flex items-center gap-2 border-l border-border pl-2">
+                  <div className="hidden text-right md:block">
+                    <p className="text-xs font-semibold text-text-primary">{user.name}</p>
+                    <p className="text-[10px] text-text-secondary">
+                      <span className="uppercase">{user.role}</span>
+                      {user.subRole ? ` • ${user.subRole}` : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void auth?.logout()}
+                    aria-label="Keluar"
+                    title="Keluar"
+                    className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-danger"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">Keluar</span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5 pb-24 sm:px-6 md:py-6 md:pb-8">
+          <div className="mb-4 flex items-baseline justify-between gap-2">
+            <div>
+              <h1 className="text-xl font-bold tracking-tight text-text-primary sm:text-2xl">
+                {currentNav.label}
+              </h1>
+              <p className="text-xs text-text-secondary sm:text-sm">{currentNav.description}</p>
+            </div>
+          </div>
+
+          <Routes>
+            <Route index element={<CxOverviewPanel />} />
+            <Route path="upload" element={<CxUploadEliminationPage basePath={basePath} />} />
+            <Route path="distribution" element={<CxDistributionPage basePath={basePath} />} />
+            <Route path="bucket" element={<CxBucketPage />} />
+            <Route path="results" element={<CxResultsPage />} />
+            <Route path="*" element={<Navigate to={basePath || '/'} replace />} />
+          </Routes>
+        </main>
+      </div>
+
+      {/* Mobile Bottom Navigation */}
+      <nav
+        aria-label="Navigasi mobile CX"
+        className="fixed right-0 bottom-0 left-0 z-40 grid grid-cols-5 border-t border-border bg-white/95 backdrop-blur-xs md:hidden"
+      >
+        {CX_NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const target = toRoute(item.subPath);
+          return (
+            <NavLink
+              key={target}
+              to={target}
+              end={!item.subPath}
+              className={({ isActive }) =>
+                `flex min-h-14 flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-medium ${
+                  isActive ? 'text-primary' : 'text-text-secondary'
+                }`
+              }
+            >
+              <Icon className="h-4.5 w-4.5" aria-hidden="true" />
+              <span className="truncate">{item.mobileLabel}</span>
+            </NavLink>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}

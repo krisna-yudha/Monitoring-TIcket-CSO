@@ -1,6 +1,18 @@
 import type {
   AuthUser,
   CsvTransportMode,
+  CxAgentStatus,
+  CxBatchRecord,
+  CxCallOutcome,
+  CxCallStatus,
+  CxColumnMapping,
+  CxConformityStatus,
+  CxDashboardSummary,
+  CxDistributionMode,
+  CxEliminationConfig,
+  CxEliminationPreset,
+  CxServiceType,
+  CxTicketRecord,
   DashboardMonitoringConfig,
   FilterOperator,
   ParsedSpreadsheetData,
@@ -55,7 +67,8 @@ async function requestJson<T>(
 ): Promise<T> {
   const token = getStoredAuthToken();
   const headers = new Headers(init.headers);
-  if (!headers.has('Content-Type') && init.body) {
+  const isFormData = typeof FormData !== 'undefined' && init.body instanceof FormData;
+  if (!headers.has('Content-Type') && init.body && !isFormData) {
     headers.set('Content-Type', 'application/json');
   }
   if (token) {
@@ -114,6 +127,88 @@ async function requestJson<T>(
   return json as T;
 }
 
+export interface CxUploadPreviewResponse {
+  fileName: string;
+  files?: Array<{
+    fileName: string;
+    sheetNames: string[];
+    activeSheetName: string;
+    rowCount: number;
+    columnCount: number;
+  }>;
+  sheetNames: string[];
+  activeSheetName: string;
+  columns: SpreadsheetColumn[];
+  suggestedMapping: CxColumnMapping;
+  totalRows: number;
+  previewRows: Array<{ rowNumber: number; cells: Record<string, string> }>;
+  uniqueValues: Record<string, string[]>;
+}
+
+export interface CxTicketQueryParams {
+  batchId?: string;
+  scope?: 'all' | 'eligible' | 'eliminated' | 'unassigned' | 'assigned' | 'bucket' | 'results';
+  assignedTo?: 'me';
+  assignedToUserId?: string;
+  callStatus?: CxCallStatus;
+  serviceType?: CxServiceType;
+  callOutcome?: CxCallOutcome;
+  conformityStatus?: CxConformityStatus;
+  category?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  q?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface CxTicketQueryResponse {
+  items: CxTicketRecord[];
+  totalItems: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+function buildCxTicketQueryString(params: CxTicketQueryParams = {}): string {
+  const query = new URLSearchParams();
+  if (params.batchId) query.set('batchId', params.batchId);
+  if (params.scope) query.set('scope', params.scope);
+  if (params.assignedTo) query.set('assignedTo', params.assignedTo);
+  if (params.assignedToUserId) query.set('assignedToUserId', params.assignedToUserId);
+  if (params.callStatus) query.set('callStatus', params.callStatus);
+  if (params.serviceType) query.set('serviceType', params.serviceType);
+  if (params.callOutcome) query.set('callOutcome', params.callOutcome);
+  if (params.conformityStatus) query.set('conformityStatus', params.conformityStatus);
+  if (params.category) query.set('category', params.category);
+  if (params.dateFrom) query.set('dateFrom', params.dateFrom);
+  if (params.dateTo) query.set('dateTo', params.dateTo);
+  if (params.q) query.set('q', params.q);
+  if (params.page) query.set('page', String(params.page));
+  if (params.pageSize) query.set('pageSize', String(params.pageSize));
+  return query.toString();
+}
+
+async function requestBlob(path: string): Promise<Blob> {
+  const token = getStoredAuthToken();
+  const headers = new Headers();
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const response = await fetch(path, { headers, cache: 'no-store' });
+  if (!response.ok) {
+    let errMsg = `Gagal mengunduh file (HTTP ${response.status}).`;
+    try {
+      const json = (await response.json()) as { error?: { message?: string } };
+      if (json.error?.message) errMsg = json.error.message;
+    } catch {
+      // ignore json parse error
+    }
+    throw new ApiClientError(response.status, 'EXPORT_ERROR', errMsg);
+  }
+  return response.blob();
+}
+
 export interface ServerWorksheetDataResponse {
   spreadsheet: SpreadsheetConnection;
   worksheet: WorksheetTab;
@@ -152,7 +247,13 @@ export const apiClient = {
   listUsers() {
     return requestJson<{ users: AuthUser[] }>('/api/users');
   },
-  createUser(payload: { name: string; username: string; password: string; role: UserRole }) {
+  createUser(payload: {
+    name: string;
+    username: string;
+    password: string;
+    role: UserRole;
+    subRole?: string | null;
+  }) {
     return requestJson<{ user: AuthUser }>('/api/users', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -160,7 +261,13 @@ export const apiClient = {
   },
   updateUser(
     id: string,
-    payload: { name?: string; password?: string; role?: UserRole; isActive?: boolean },
+    payload: {
+      name?: string;
+      password?: string;
+      role?: UserRole;
+      subRole?: string | null;
+      isActive?: boolean;
+    },
   ) {
     return requestJson<{ user: AuthUser }>(`/api/users/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -299,6 +406,172 @@ export const apiClient = {
   },
   clearSyncLogs() {
     return requestJson<{ ok: boolean }>('/api/sync-logs', { method: 'DELETE' });
+  },
+
+  // Customer Experience (CX)
+  cxGetAgents(batchId?: string) {
+    const qs = batchId ? `?batchId=${encodeURIComponent(batchId)}` : '';
+    return requestJson<{ agents: CxAgentStatus[] }>(`/api/cx/agents${qs}`);
+  },
+  cxToggleDuty(isOnDuty: boolean) {
+    return requestJson<{ user: AuthUser }>('/api/cx/duty', {
+      method: 'PATCH',
+      body: JSON.stringify({ isOnDuty }),
+    });
+  },
+  cxSetAgentDuty(agentId: string, isOnDuty: boolean) {
+    return requestJson<{ user: AuthUser }>(`/api/cx/agents/${encodeURIComponent(agentId)}/duty`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isOnDuty }),
+    });
+  },
+  cxPreviewUpload(files: File | File[], sheetNames?: string[]) {
+    const form = new FormData();
+    const fileList = Array.isArray(files) ? files : [files];
+    for (const file of fileList) {
+      form.append('files', file);
+    }
+    if (sheetNames && sheetNames.length > 0) {
+      form.append('sheetNames', JSON.stringify(sheetNames));
+    }
+    return requestJson<CxUploadPreviewResponse>('/api/cx/upload/preview', {
+      method: 'POST',
+      body: form,
+    });
+  },
+  cxCreateBatch(payload: {
+    file?: File;
+    files?: File[];
+    batchName?: string;
+    sheetName?: string;
+    sheetNames?: string[];
+    columnMapping?: CxColumnMapping;
+    eliminationConfig?: CxEliminationConfig;
+  }) {
+    const form = new FormData();
+    const fileList = payload.files ?? (payload.file ? [payload.file] : []);
+    for (const file of fileList) {
+      form.append('files', file);
+    }
+    if (payload.batchName) form.append('batchName', payload.batchName);
+    if (payload.sheetName) form.append('sheetName', payload.sheetName);
+    if (payload.sheetNames && payload.sheetNames.length > 0) {
+      form.append('sheetNames', JSON.stringify(payload.sheetNames));
+    }
+    if (payload.columnMapping) form.append('columnMapping', JSON.stringify(payload.columnMapping));
+    if (payload.eliminationConfig) {
+      form.append('eliminationConfig', JSON.stringify(payload.eliminationConfig));
+    }
+    return requestJson<{ batch: CxBatchRecord }>('/api/cx/batches', {
+      method: 'POST',
+      body: form,
+    });
+  },
+  cxListBatches() {
+    return requestJson<{ batches: CxBatchRecord[] }>('/api/cx/batches');
+  },
+  cxGetBatch(batchId: string) {
+    return requestJson<{ batch: CxBatchRecord; uniqueValues: Record<string, string[]> }>(
+      `/api/cx/batches/${encodeURIComponent(batchId)}`,
+    );
+  },
+  cxApplyElimination(
+    batchId: string,
+    payload: { columnMapping?: CxColumnMapping; eliminationConfig: CxEliminationConfig },
+  ) {
+    return requestJson<{ batch: CxBatchRecord }>(
+      `/api/cx/batches/${encodeURIComponent(batchId)}/eliminate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+  cxDeleteBatch(batchId: string) {
+    return requestJson<{ ok: boolean }>(`/api/cx/batches/${encodeURIComponent(batchId)}`, {
+      method: 'DELETE',
+    });
+  },
+  cxListPresets() {
+    return requestJson<{ presets: CxEliminationPreset[] }>('/api/cx/presets');
+  },
+  cxCreatePreset(name: string, config: CxEliminationConfig) {
+    return requestJson<{ preset: CxEliminationPreset }>('/api/cx/presets', {
+      method: 'POST',
+      body: JSON.stringify({ name, config }),
+    });
+  },
+  cxDeletePreset(presetId: string) {
+    return requestJson<{ ok: boolean }>(`/api/cx/presets/${encodeURIComponent(presetId)}`, {
+      method: 'DELETE',
+    });
+  },
+  cxDistributeBatch(
+    batchId: string,
+    payload: {
+      mode: CxDistributionMode;
+      agentIds?: string[];
+      globalQuota?: number;
+      perAgentQuotas?: Record<string, number>;
+    },
+  ) {
+    return requestJson<{
+      batch: CxBatchRecord;
+      assignedCount: number;
+      remainingUnassignedCount: number;
+      breakdown: Array<{ agentId: string; agentName: string; count: number }>;
+    }>(`/api/cx/batches/${encodeURIComponent(batchId)}/distribute`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  cxReassignTicket(ticketId: string, toAgentId: string) {
+    return requestJson<{ ticket: CxTicketRecord }>(
+      `/api/cx/tickets/${encodeURIComponent(ticketId)}/reassign`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ toAgentId }),
+      },
+    );
+  },
+  cxQueryTickets(params: CxTicketQueryParams = {}) {
+    const qs = buildCxTicketQueryString(params);
+    return requestJson<CxTicketQueryResponse>(`/api/cx/tickets${qs ? `?${qs}` : ''}`);
+  },
+  cxSubmitTicketForm(
+    ticketId: string,
+    payload: {
+      serviceType: CxServiceType;
+      callOutcome: CxCallOutcome;
+      conformityStatus: CxConformityStatus;
+      callStatus?: CxCallStatus;
+      discrepancyReason?: string | null;
+      agentNotes?: string | null;
+      callbackAt?: string | null;
+    },
+  ) {
+    return requestJson<{ ticket: CxTicketRecord }>(
+      `/api/cx/tickets/${encodeURIComponent(ticketId)}/form`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+  cxGetDashboard(params?: { batchId?: string; dateFrom?: string; dateTo?: string }) {
+    const query = new URLSearchParams();
+    if (params?.batchId) query.set('batchId', params.batchId);
+    if (params?.dateFrom) query.set('dateFrom', params.dateFrom);
+    if (params?.dateTo) query.set('dateTo', params.dateTo);
+    const qs = query.toString();
+    return requestJson<{ summary: CxDashboardSummary }>(
+      `/api/cx/dashboard${qs ? `?${qs}` : ''}`,
+    );
+  },
+  cxExportResults(format: 'xlsx' | 'csv', params: CxTicketQueryParams = {}) {
+    const query = new URLSearchParams(buildCxTicketQueryString(params));
+    query.set('format', format);
+    return requestBlob(`/api/cx/results/export?${query.toString()}`);
   },
 };
 

@@ -1,0 +1,831 @@
+import { Router } from 'express';
+import multer from 'multer';
+import type { ServerConfig } from '../config/env.js';
+import {
+  createAuthMiddleware,
+  requireRole,
+  type AuthenticatedRequest,
+} from '../middleware/authMiddleware.js';
+import { CxRepository, CxRepositoryError } from '../repositories/cxRepository.js';
+import type { UserRepository } from '../repositories/userRepository.js';
+import type { Request } from 'express';
+import {
+  buildCxResultsCsv,
+  buildCxResultsWorkbook,
+  combineParsedExcelWorksheets,
+  parseXlsxBuffer,
+} from '../services/cxExcelService.js';
+import type {
+  CxCallOutcome,
+  CxCallStatus,
+  CxColumnMapping,
+  CxConformityStatus,
+  CxDistributionMode,
+  CxEliminationConfig,
+  CxServiceType,
+} from '../types/domain.js';
+
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+
+const ALLOWED_EXT_RE = /\.(xlsx|xls|csv|tsv)$/i;
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_UPLOAD_BYTES },
+  fileFilter: (_req, file, cb) => {
+    const isAllowedExt = ALLOWED_EXT_RE.test(file.originalname);
+    const allowedMime =
+      file.mimetype ===
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+      file.mimetype === 'application/vnd.ms-excel' ||
+      file.mimetype === 'text/csv' ||
+      file.mimetype === 'text/tab-separated-values' ||
+      file.mimetype === 'text/plain' ||
+      file.mimetype === 'application/octet-stream' ||
+      file.mimetype === 'application/zip';
+
+    if (!isAllowedExt && !allowedMime) {
+      cb(
+        new CxRepositoryError(
+          400,
+          'INVALID_FILE_TYPE',
+          'Hanya file .xlsx, .xls, .csv, atau .tsv yang didukung.',
+        ),
+      );
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+const uploadFields = upload.fields([
+  { name: 'files', maxCount: 5 },
+  { name: 'file', maxCount: 5 },
+]);
+
+function extractUploadedFiles(req: Request): Express.Multer.File[] {
+  const list: Express.Multer.File[] = [];
+  if (req.file) {
+    list.push(req.file);
+  }
+  if (Array.isArray(req.files)) {
+    list.push(...req.files);
+  } else if (req.files && typeof req.files === 'object') {
+    const fileMap = req.files as Record<string, Express.Multer.File[]>;
+    if (Array.isArray(fileMap.files)) list.push(...fileMap.files);
+    if (Array.isArray(fileMap.file)) list.push(...fileMap.file);
+  }
+  return list;
+}
+
+const DEFAULT_ELIMINATION_CONFIG: CxEliminationConfig = {
+  dedupeByKeys: [],
+  requiredNonEmptyKeys: [],
+  filterMode: 'eliminate_matching',
+  filterRules: [],
+};
+
+function parseJsonBodyField<T>(raw: unknown, fallback: T): T {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  if (typeof raw === 'object') {
+    return raw as T;
+  }
+  return fallback;
+}
+
+function normalizeEliminationConfig(raw: unknown): CxEliminationConfig {
+  const parsed = parseJsonBodyField<Partial<CxEliminationConfig>>(raw, DEFAULT_ELIMINATION_CONFIG);
+  return {
+    dedupeByKeys: Array.isArray(parsed.dedupeByKeys)
+      ? parsed.dedupeByKeys.filter((v): v is string => typeof v === 'string')
+      : [],
+    requiredNonEmptyKeys: Array.isArray(parsed.requiredNonEmptyKeys)
+      ? parsed.requiredNonEmptyKeys.filter((v): v is string => typeof v === 'string')
+      : [],
+    filterMode:
+      parsed.filterMode === 'keep_only_matching' ? 'keep_only_matching' : 'eliminate_matching',
+    filterRules: Array.isArray(parsed.filterRules) ? parsed.filterRules : [],
+  };
+}
+
+function normalizeColumnMapping(raw: unknown): CxColumnMapping {
+  const parsed = parseJsonBodyField<CxColumnMapping>(raw, {});
+  return {
+    ticketNoKey: typeof parsed.ticketNoKey === 'string' ? parsed.ticketNoKey : null,
+    customerNameKey: typeof parsed.customerNameKey === 'string' ? parsed.customerNameKey : null,
+    customerPhoneKey: typeof parsed.customerPhoneKey === 'string' ? parsed.customerPhoneKey : null,
+    categoryKey: typeof parsed.categoryKey === 'string' ? parsed.categoryKey : null,
+    dateKey: typeof parsed.dateKey === 'string' ? parsed.dateKey : null,
+  };
+}
+
+export function createCxRoutes(
+  cxRepo: CxRepository,
+  userRepo: UserRepository,
+  config: ServerConfig,
+): Router {
+  const router = Router();
+  const requireAuth = createAuthMiddleware(config.authSecret, userRepo);
+
+  router.use(requireAuth, requireRole('agent', 'admin'));
+
+  // --- Duty & Agent Statuses ---
+  router.get('/agents', async (req, res, next) => {
+    try {
+      const batchId = typeof req.query.batchId === 'string' ? req.query.batchId : undefined;
+      const agents = await cxRepo.listAgentStatuses({ batchId });
+      res.json({ agents });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/duty', async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!req.user || req.user.role !== 'agent') {
+        res.status(403).json({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Hanya akun Agent CX yang dapat mengubah status On-Duty pribadinya.',
+          },
+        });
+        return;
+      }
+      if (typeof req.body?.isOnDuty !== 'boolean') {
+        res.status(400).json({
+          error: { code: 'VALIDATION_ERROR', message: 'Field isOnDuty (boolean) wajib diisi.' },
+        });
+        return;
+      }
+      const user = await userRepo.updateDutyStatus(req.user.sub, req.body.isOnDuty);
+      if (!user) {
+        res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Akun tidak ditemukan.' } });
+        return;
+      }
+      res.json({ user });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/agents/:id/duty', async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const targetId = String(req.params.id ?? '');
+      if (req.user?.role !== 'admin' && req.user?.sub !== targetId) {
+        res.status(403).json({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Anda hanya dapat mengubah status On-Duty akun Anda sendiri.',
+          },
+        });
+        return;
+      }
+      if (typeof req.body?.isOnDuty !== 'boolean') {
+        res.status(400).json({
+          error: { code: 'VALIDATION_ERROR', message: 'Field isOnDuty (boolean) wajib diisi.' },
+        });
+        return;
+      }
+      const targetUser = await userRepo.findById(targetId);
+      if (!targetUser || targetUser.role !== 'agent') {
+        res.status(404).json({
+          error: { code: 'NOT_FOUND', message: 'Agent CX tidak ditemukan.' },
+        });
+        return;
+      }
+      const user = await userRepo.updateDutyStatus(targetId, req.body.isOnDuty);
+      res.json({ user });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Upload Preview & Batches ---
+  router.post(
+    '/upload/preview',
+    uploadFields,
+    async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const uploadedFiles = extractUploadedFiles(req);
+        if (uploadedFiles.length === 0) {
+          res.status(400).json({
+            error: { code: 'FILE_REQUIRED', message: 'Minimal 1 file .xlsx / .xls wajib dipilih.' },
+          });
+          return;
+        }
+
+        const requestedSheets = parseJsonBodyField<Array<string | undefined>>(
+          req.body?.sheetNames,
+          [],
+        );
+        const fallbackSheet =
+          typeof req.body?.sheetName === 'string' && req.body.sheetName.trim()
+            ? req.body.sheetName.trim()
+            : undefined;
+
+        const parsedInputs = [];
+        const fileSummaries = [];
+
+        for (let i = 0; i < uploadedFiles.length; i += 1) {
+          const file = uploadedFiles[i]!;
+          const sheetHint = requestedSheets[i] || (uploadedFiles.length === 1 ? fallbackSheet : undefined);
+          const parsed = await parseXlsxBuffer(file.buffer, sheetHint);
+          if (parsed.columns.length === 0 || parsed.rows.length === 0) {
+            res.status(400).json({
+              error: {
+                code: 'EMPTY_EXCEL',
+                message: `File "${file.originalname}" kosong atau tidak memiliki baris data.`,
+              },
+            });
+            return;
+          }
+          parsedInputs.push({ fileName: file.originalname, parsed });
+          fileSummaries.push({
+            fileName: file.originalname,
+            sheetNames: parsed.sheetNames,
+            activeSheetName: parsed.activeSheetName,
+            rowCount: parsed.rows.length,
+            columnCount: parsed.columns.length,
+          });
+        }
+
+        const combined = combineParsedExcelWorksheets(parsedInputs);
+        const uniqueValues: Record<string, string[]> = {};
+        for (const col of combined.columns) {
+          const vals = new Set<string>();
+          for (const row of combined.rows) {
+            const v = (row.cells[col.key] ?? '').trim();
+            if (v) vals.add(v);
+            if (vals.size >= 80) break;
+          }
+          uniqueValues[col.key] = Array.from(vals).sort((a, b) => a.localeCompare(b));
+        }
+
+        // Sample rows from beginning and across combined sources when multi-file
+        const previewRows =
+          parsedInputs.length > 1
+            ? [
+                ...combined.rows.slice(0, 10),
+                ...combined.rows.slice(
+                  parsedInputs[0]!.parsed.rows.length,
+                  parsedInputs[0]!.parsed.rows.length + 10,
+                ),
+              ]
+            : combined.rows.slice(0, 20);
+
+        const combinedFileName = uploadedFiles
+          .map((f) => f.originalname)
+          .join(' + ')
+          .slice(0, 250);
+
+        res.json({
+          fileName: combinedFileName,
+          files: fileSummaries,
+          sheetNames: combined.sheetNames,
+          activeSheetName: combined.activeSheetName,
+          columns: combined.columns,
+          suggestedMapping: combined.suggestedMapping,
+          totalRows: combined.rows.length,
+          previewRows,
+          uniqueValues,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post('/batches', uploadFields, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        return;
+      }
+      const uploadedFiles = extractUploadedFiles(req);
+      if (uploadedFiles.length === 0) {
+        res.status(400).json({
+          error: { code: 'FILE_REQUIRED', message: 'Minimal 1 file .xlsx / .xls wajib dipilih.' },
+        });
+        return;
+      }
+
+      const requestedSheets = parseJsonBodyField<Array<string | undefined>>(
+        req.body?.sheetNames,
+        [],
+      );
+      const fallbackSheet =
+        typeof req.body?.sheetName === 'string' && req.body.sheetName.trim()
+          ? req.body.sheetName.trim()
+          : undefined;
+
+      const parsedInputs = [];
+      for (let i = 0; i < uploadedFiles.length; i += 1) {
+        const file = uploadedFiles[i]!;
+        const sheetHint = requestedSheets[i] || (uploadedFiles.length === 1 ? fallbackSheet : undefined);
+        const parsed = await parseXlsxBuffer(file.buffer, sheetHint);
+        if (parsed.columns.length === 0 || parsed.rows.length === 0) {
+          res.status(400).json({
+            error: {
+              code: 'EMPTY_EXCEL',
+              message: `File "${file.originalname}" kosong atau tidak memiliki baris data.`,
+            },
+          });
+          return;
+        }
+        parsedInputs.push({ fileName: file.originalname, parsed });
+      }
+
+      const combined = combineParsedExcelWorksheets(parsedInputs);
+      const combinedFileName = uploadedFiles
+        .map((f) => f.originalname)
+        .join(' + ')
+        .slice(0, 250);
+      const defaultBatchName =
+        uploadedFiles.length > 1
+          ? `Combined CX (${uploadedFiles.length} Files) - ${new Date().toISOString().slice(0, 10)}`
+          : uploadedFiles[0]!.originalname.replace(/\.(xlsx|xls|csv|tsv)$/i, '');
+
+      const batchName =
+        typeof req.body?.batchName === 'string' && req.body.batchName.trim()
+          ? req.body.batchName.trim().slice(0, 250)
+          : defaultBatchName.slice(0, 250);
+
+      const columnMapping = normalizeColumnMapping(req.body?.columnMapping);
+      const effectiveMapping: CxColumnMapping =
+        Object.values(columnMapping).some(Boolean) ? columnMapping : combined.suggestedMapping;
+      const eliminationConfig = normalizeEliminationConfig(req.body?.eliminationConfig);
+
+      const batch = await cxRepo.createBatchWithTickets({
+        batchName,
+        fileName: combinedFileName,
+        sheetName: combined.activeSheetName.slice(0, 175),
+        uploadedByUserId: req.user.sub,
+        columns: combined.columns,
+        columnMapping: effectiveMapping,
+        eliminationConfig,
+        rows: combined.rows,
+      });
+
+      res.status(201).json({ batch });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/batches', async (_req, res, next) => {
+    try {
+      const batches = await cxRepo.listBatches();
+      res.json({ batches });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/batches/:id', async (req, res, next) => {
+    try {
+      const batchId = String(req.params.id ?? '');
+      const batch = await cxRepo.getBatchById(batchId);
+      if (!batch) {
+        res.status(404).json({
+          error: { code: 'BATCH_NOT_FOUND', message: 'Batch upload CX tidak ditemukan.' },
+        });
+        return;
+      }
+      const uniqueValues = await cxRepo.getBatchColumnValues(batchId);
+      res.json({ batch, uniqueValues });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/batches/:id/eliminate', async (req, res, next) => {
+    try {
+      const batchId = String(req.params.id ?? '');
+      const columnMapping =
+        req.body?.columnMapping !== undefined
+          ? normalizeColumnMapping(req.body.columnMapping)
+          : undefined;
+      const eliminationConfig = normalizeEliminationConfig(req.body?.eliminationConfig);
+
+      const batch = await cxRepo.reapplyBatchElimination(batchId, {
+        columnMapping,
+        eliminationConfig,
+      });
+      res.json({ batch });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/batches/:id', async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const batchId = String(req.params.id ?? '');
+      const batch = await cxRepo.getBatchById(batchId);
+      if (!batch) {
+        res.status(404).json({
+          error: { code: 'BATCH_NOT_FOUND', message: 'Batch upload CX tidak ditemukan.' },
+        });
+        return;
+      }
+      if (req.user?.role !== 'admin' && batch.uploadedByUserId !== req.user?.sub) {
+        res.status(403).json({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Hanya pengupload batch atau Admin yang dapat menghapus batch ini.',
+          },
+        });
+        return;
+      }
+      await cxRepo.deleteBatch(batchId);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Elimination Presets ---
+  router.get('/presets', async (_req, res, next) => {
+    try {
+      const presets = await cxRepo.listPresets();
+      res.json({ presets });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/presets', async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        return;
+      }
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      if (!name || name.length > 120) {
+        res.status(400).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Nama preset aturan wajib diisi (maks. 120 karakter).',
+          },
+        });
+        return;
+      }
+      const eliminationConfig = normalizeEliminationConfig(req.body?.config);
+      const preset = await cxRepo.createPreset({
+        name,
+        config: eliminationConfig,
+        createdByUserId: req.user.sub,
+      });
+      res.status(201).json({ preset });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/presets/:id', async (req, res, next) => {
+    try {
+      const deleted = await cxRepo.deletePreset(String(req.params.id ?? ''));
+      if (!deleted) {
+        res.status(404).json({
+          error: { code: 'NOT_FOUND', message: 'Preset eliminasi tidak ditemukan.' },
+        });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Distribution & Reassign ---
+  router.post('/batches/:id/distribute', async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        return;
+      }
+      const batchId = String(req.params.id ?? '');
+      const rawMode = req.body?.mode;
+      const mode: CxDistributionMode =
+        rawMode === 'global_quota' || rawMode === 'per_agent_quota' ? rawMode : 'round_robin';
+      const agentIds = Array.isArray(req.body?.agentIds)
+        ? req.body.agentIds.filter((v: unknown): v is string => typeof v === 'string')
+        : undefined;
+      const globalQuota =
+        req.body?.globalQuota !== undefined ? Number(req.body.globalQuota) : undefined;
+      const perAgentQuotas =
+        req.body?.perAgentQuotas && typeof req.body.perAgentQuotas === 'object'
+          ? (req.body.perAgentQuotas as Record<string, number>)
+          : undefined;
+
+      const result = await cxRepo.distributeBatchTickets({
+        batchId,
+        mode,
+        agentIds,
+        globalQuota,
+        perAgentQuotas,
+        assignedByUserId: req.user.sub,
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/tickets/:id/reassign', async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        return;
+      }
+      const toAgentId =
+        typeof req.body?.toAgentId === 'string' ? req.body.toAgentId.trim() : '';
+      if (!toAgentId) {
+        res.status(400).json({
+          error: { code: 'VALIDATION_ERROR', message: 'Target Agent CX (toAgentId) wajib dipilih.' },
+        });
+        return;
+      }
+      const ticket = await cxRepo.reassignTicket(
+        String(req.params.id ?? ''),
+        toAgentId,
+        req.user.sub,
+      );
+      res.json({ ticket });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Bucket, Call Form & Work Results ---
+  router.get('/tickets', async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const batchId = typeof req.query.batchId === 'string' ? req.query.batchId : undefined;
+      const scope =
+        typeof req.query.scope === 'string'
+          ? (req.query.scope as
+              | 'all'
+              | 'eligible'
+              | 'eliminated'
+              | 'unassigned'
+              | 'assigned'
+              | 'bucket'
+              | 'results')
+          : 'all';
+
+      let assignedToUserId =
+        typeof req.query.assignedToUserId === 'string' && req.query.assignedToUserId
+          ? req.query.assignedToUserId
+          : undefined;
+      if (req.query.assignedTo === 'me' && req.user) {
+        assignedToUserId = req.user.sub;
+      }
+
+      const callStatus =
+        req.query.callStatus === 'pending' ||
+        req.query.callStatus === 'callback' ||
+        req.query.callStatus === 'completed'
+          ? (req.query.callStatus as CxCallStatus)
+          : undefined;
+      const serviceType =
+        req.query.serviceType === 'keluhan' || req.query.serviceType === 'new_activation'
+          ? (req.query.serviceType as CxServiceType)
+          : undefined;
+      const callOutcome =
+        typeof req.query.callOutcome === 'string' && req.query.callOutcome
+          ? (req.query.callOutcome as CxCallOutcome)
+          : undefined;
+      const conformityStatus =
+        req.query.conformityStatus === 'sesuai' ||
+        req.query.conformityStatus === 'tidak_sesuai' ||
+        req.query.conformityStatus === 'belum_terkonfirmasi'
+          ? (req.query.conformityStatus as CxConformityStatus)
+          : undefined;
+      const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+      const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined;
+      const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined;
+      const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const page = Number(req.query.page ?? 1);
+      const pageSize = Number(req.query.pageSize ?? 25);
+
+      const result = await cxRepo.queryTickets({
+        batchId,
+        scope,
+        assignedToUserId,
+        callStatus,
+        serviceType,
+        callOutcome,
+        conformityStatus,
+        category,
+        dateFrom,
+        dateTo,
+        q,
+        page: Number.isFinite(page) ? page : 1,
+        pageSize: Number.isFinite(pageSize) ? pageSize : 25,
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/tickets/:id/form', async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        return;
+      }
+      const serviceType = req.body?.serviceType;
+      const callOutcome = req.body?.callOutcome;
+      const conformityStatus = req.body?.conformityStatus;
+
+      if (serviceType !== 'keluhan' && serviceType !== 'new_activation') {
+        res.status(400).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Jenis layanan harus dipilih (Keluhan atau New Activation).',
+          },
+        });
+        return;
+      }
+      if (
+        callOutcome !== 'tersambung' &&
+        callOutcome !== 'tidak_diangkat' &&
+        callOutcome !== 'sibuk' &&
+        callOutcome !== 'nomor_salah' &&
+        callOutcome !== 'minta_callback'
+      ) {
+        res.status(400).json({
+          error: { code: 'VALIDATION_ERROR', message: 'Status panggilan tidak valid.' },
+        });
+        return;
+      }
+      if (
+        conformityStatus !== 'sesuai' &&
+        conformityStatus !== 'tidak_sesuai' &&
+        conformityStatus !== 'belum_terkonfirmasi'
+      ) {
+        res.status(400).json({
+          error: { code: 'VALIDATION_ERROR', message: 'Status kesesuaian tidak valid.' },
+        });
+        return;
+      }
+
+      const discrepancyReason =
+        typeof req.body?.discrepancyReason === 'string' ? req.body.discrepancyReason : '';
+      if (conformityStatus === 'tidak_sesuai' && !discrepancyReason.trim()) {
+        res.status(400).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Alasan atau temuan wajib diisi ketika hasil dinyatakan Tidak Sesuai.',
+          },
+        });
+        return;
+      }
+
+      const callStatus =
+        req.body?.callStatus === 'pending' ||
+        req.body?.callStatus === 'callback' ||
+        req.body?.callStatus === 'completed'
+          ? (req.body.callStatus as CxCallStatus)
+          : undefined;
+
+      const ticket = await cxRepo.submitTicketForm(
+        String(req.params.id ?? ''),
+        {
+          serviceType,
+          callOutcome,
+          conformityStatus,
+          callStatus,
+          discrepancyReason,
+          agentNotes: typeof req.body?.agentNotes === 'string' ? req.body.agentNotes : null,
+          callbackAt: typeof req.body?.callbackAt === 'string' ? req.body.callbackAt : null,
+        },
+        { userId: req.user.sub, role: req.user.role },
+      );
+
+      res.json({ ticket });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Export Results (.xlsx / .csv) ---
+  router.get('/results/export', async (req, res, next) => {
+    try {
+      const format = req.query.format === 'csv' ? 'csv' : 'xlsx';
+      const batchId = typeof req.query.batchId === 'string' ? req.query.batchId : undefined;
+      const assignedToUserId =
+        typeof req.query.assignedToUserId === 'string' && req.query.assignedToUserId
+          ? req.query.assignedToUserId
+          : undefined;
+      const callStatus =
+        req.query.callStatus === 'pending' ||
+        req.query.callStatus === 'callback' ||
+        req.query.callStatus === 'completed'
+          ? (req.query.callStatus as CxCallStatus)
+          : undefined;
+      const serviceType =
+        req.query.serviceType === 'keluhan' || req.query.serviceType === 'new_activation'
+          ? (req.query.serviceType as CxServiceType)
+          : undefined;
+      const conformityStatus =
+        req.query.conformityStatus === 'sesuai' ||
+        req.query.conformityStatus === 'tidak_sesuai' ||
+        req.query.conformityStatus === 'belum_terkonfirmasi'
+          ? (req.query.conformityStatus as CxConformityStatus)
+          : undefined;
+      const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined;
+      const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined;
+      const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+
+      const { tickets, columns } = await cxRepo.exportTickets({
+        batchId,
+        scope: 'results',
+        assignedToUserId,
+        callStatus,
+        serviceType,
+        conformityStatus,
+        dateFrom,
+        dateTo,
+        q,
+      });
+
+      const stamp = new Date().toISOString().slice(0, 10);
+      if (format === 'csv') {
+        const csv = buildCxResultsCsv(tickets, columns);
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="hasil-cx-${stamp}.csv"`,
+        );
+        res.send(csv);
+        return;
+      }
+
+      const xlsxBuf = await buildCxResultsWorkbook(tickets, columns);
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="hasil-cx-${stamp}.xlsx"`,
+      );
+      res.send(xlsxBuf);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Dashboard Summary ---
+  router.get('/dashboard', async (req, res, next) => {
+    try {
+      const batchId = typeof req.query.batchId === 'string' ? req.query.batchId : undefined;
+      const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined;
+      const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined;
+      const summary = await cxRepo.getDashboardSummary({ batchId, dateFrom, dateTo });
+      res.json({ summary });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Handle Multer / CxRepository errors cleanly inside /api/cx
+  router.use(
+    (
+      err: unknown,
+      _req: unknown,
+      res: { status: (code: number) => { json: (body: unknown) => void } },
+      next: (err?: unknown) => void,
+    ) => {
+      if (err instanceof CxRepositoryError) {
+        res.status(err.status).json({
+          error: { code: err.code, message: err.message },
+        });
+        return;
+      }
+      if (err instanceof multer.MulterError) {
+        res.status(400).json({
+          error: {
+            code: err.code === 'LIMIT_FILE_SIZE' ? 'FILE_TOO_LARGE' : 'UPLOAD_ERROR',
+            message:
+              err.code === 'LIMIT_FILE_SIZE'
+                ? 'Ukuran file maksimal 25 MB.'
+                : err.message,
+          },
+        });
+        return;
+      }
+      next(err);
+    },
+  );
+
+  return router;
+}

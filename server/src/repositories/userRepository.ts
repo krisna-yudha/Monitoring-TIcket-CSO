@@ -9,7 +9,9 @@ interface UserRow extends RowDataPacket {
   username: string;
   password_hash: string;
   role: UserRole;
+  sub_role: string | null;
   is_active: number;
+  is_on_duty: number;
   created_at: string;
   updated_at: string;
 }
@@ -20,7 +22,9 @@ function mapUser(row: UserRow): UserRecord {
     name: row.name,
     username: row.username,
     role: row.role,
+    subRole: row.sub_role ?? null,
     isActive: Boolean(row.is_active),
+    isOnDuty: Boolean(row.is_on_duty),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -61,21 +65,25 @@ export class UserRepository {
     username: string;
     password: string;
     role: UserRole;
+    subRole?: string | null;
   }): Promise<UserRecord> {
     const now = new Date().toISOString();
     const id = `usr_${crypto.randomBytes(6).toString('hex')}`;
     const passwordHash = hashPassword(input.password);
+    const subRole = input.subRole?.trim() || null;
     await this.pool.query(
-      `INSERT INTO users (id, name, username, password_hash, role, is_active, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
-      [id, input.name.trim(), input.username.trim(), passwordHash, input.role, now, now],
+      `INSERT INTO users (id, name, username, password_hash, role, sub_role, is_active, is_on_duty, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`,
+      [id, input.name.trim(), input.username.trim(), passwordHash, input.role, subRole, now, now],
     );
     return {
       id,
       name: input.name.trim(),
       username: input.username.trim(),
       role: input.role,
+      subRole,
       isActive: true,
+      isOnDuty: false,
       createdAt: now,
       updatedAt: now,
     };
@@ -83,7 +91,13 @@ export class UserRepository {
 
   async updateUser(
     id: string,
-    updates: { name?: string; role?: UserRole; isActive?: boolean; password?: string },
+    updates: {
+      name?: string;
+      role?: UserRole;
+      subRole?: string | null;
+      isActive?: boolean;
+      password?: string;
+    },
   ): Promise<UserRecord | null> {
     const existing = await this.findById(id);
     if (!existing) return null;
@@ -91,17 +105,20 @@ export class UserRepository {
     const now = new Date().toISOString();
     const nextName = updates.name?.trim() || existing.name;
     const nextRole = updates.role ?? existing.role;
-    const nextActive = updates.isActive !== undefined ? (updates.isActive ? 1 : 0) : (existing.isActive ? 1 : 0);
+    const nextSubRole =
+      updates.subRole !== undefined ? updates.subRole?.trim() || null : existing.subRole;
+    const nextActive =
+      updates.isActive !== undefined ? (updates.isActive ? 1 : 0) : existing.isActive ? 1 : 0;
 
     if (updates.password && updates.password.trim()) {
       await this.pool.query(
-        `UPDATE users SET name = ?, role = ?, is_active = ?, password_hash = ?, updated_at = ? WHERE id = ?`,
-        [nextName, nextRole, nextActive, hashPassword(updates.password), now, id],
+        `UPDATE users SET name = ?, role = ?, sub_role = ?, is_active = ?, password_hash = ?, updated_at = ? WHERE id = ?`,
+        [nextName, nextRole, nextSubRole, nextActive, hashPassword(updates.password), now, id],
       );
     } else {
       await this.pool.query(
-        `UPDATE users SET name = ?, role = ?, is_active = ?, updated_at = ? WHERE id = ?`,
-        [nextName, nextRole, nextActive, now, id],
+        `UPDATE users SET name = ?, role = ?, sub_role = ?, is_active = ?, updated_at = ? WHERE id = ?`,
+        [nextName, nextRole, nextSubRole, nextActive, now, id],
       );
     }
 
@@ -111,5 +128,24 @@ export class UserRepository {
   async deleteUser(id: string): Promise<boolean> {
     const [result] = await this.pool.query('DELETE FROM users WHERE id = ?', [id]);
     return (result as { affectedRows: number }).affectedRows > 0;
+  }
+
+  async updateDutyStatus(id: string, isOnDuty: boolean): Promise<UserRecord | null> {
+    const now = new Date().toISOString();
+    const [result] = await this.pool.query(
+      'UPDATE users SET is_on_duty = ?, updated_at = ? WHERE id = ?',
+      [isOnDuty ? 1 : 0, now, id],
+    );
+    if ((result as { affectedRows: number }).affectedRows === 0) {
+      return null;
+    }
+    return this.findById(id);
+  }
+
+  async listActiveAgents(): Promise<UserRecord[]> {
+    const [rows] = await this.pool.query<UserRow[]>(
+      "SELECT * FROM users WHERE role = 'agent' AND is_active = 1 ORDER BY is_on_duty DESC, name ASC",
+    );
+    return rows.map(mapUser);
   }
 }

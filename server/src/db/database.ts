@@ -52,12 +52,36 @@ export function createDatabaseHandle(config: ServerConfig): DatabaseHandle {
         name VARCHAR(120) NOT NULL,
         username VARCHAR(80) NOT NULL UNIQUE,
         password_hash VARCHAR(255) NOT NULL,
-        role ENUM('admin', 'cso') NOT NULL DEFAULT 'cso',
+        role ENUM('admin', 'cso', 'agent') NOT NULL DEFAULT 'cso',
+        sub_role VARCHAR(120) NULL,
         is_active TINYINT(1) NOT NULL DEFAULT 1,
+        is_on_duty TINYINT(1) NOT NULL DEFAULT 0,
         created_at VARCHAR(40) NOT NULL,
         updated_at VARCHAR(40) NOT NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+
+    const [roleCols] = await conn.query("SHOW COLUMNS FROM users LIKE 'role'");
+    const roleCol = (roleCols as Array<{ Type?: string }>)[0];
+    if (roleCol && typeof roleCol.Type === 'string' && !roleCol.Type.includes("'agent'")) {
+      await conn.query(
+        "ALTER TABLE users MODIFY COLUMN role ENUM('admin', 'cso', 'agent') NOT NULL DEFAULT 'cso'",
+      );
+    }
+
+    const [subRoleCols] = await conn.query("SHOW COLUMNS FROM users LIKE 'sub_role'");
+    if ((subRoleCols as unknown[]).length === 0) {
+      await conn.query(
+        'ALTER TABLE users ADD COLUMN sub_role VARCHAR(120) NULL AFTER role',
+      );
+    }
+
+    const [onDutyCols] = await conn.query("SHOW COLUMNS FROM users LIKE 'is_on_duty'");
+    if ((onDutyCols as unknown[]).length === 0) {
+      await conn.query(
+        'ALTER TABLE users ADD COLUMN is_on_duty TINYINT(1) NOT NULL DEFAULT 0 AFTER is_active',
+      );
+    }
 
     await conn.query(`
       CREATE TABLE IF NOT EXISTS spreadsheets (
@@ -162,6 +186,75 @@ export function createDatabaseHandle(config: ServerConfig): DatabaseHandle {
         updated_at VARCHAR(40) NOT NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS cx_batches (
+        id VARCHAR(64) PRIMARY KEY,
+        batch_name VARCHAR(255) NOT NULL,
+        file_name VARCHAR(255) NOT NULL,
+        sheet_name VARCHAR(180) NOT NULL,
+        uploaded_by_user_id VARCHAR(64) NOT NULL,
+        columns_json LONGTEXT NOT NULL,
+        column_mapping_json TEXT NULL,
+        elimination_rules_json LONGTEXT NULL,
+        total_rows INT NOT NULL DEFAULT 0,
+        eligible_count INT NOT NULL DEFAULT 0,
+        eliminated_count INT NOT NULL DEFAULT 0,
+        distributed_count INT NOT NULL DEFAULT 0,
+        created_at VARCHAR(40) NOT NULL,
+        updated_at VARCHAR(40) NOT NULL,
+        INDEX idx_cx_batches_created (created_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS cx_tickets (
+        id VARCHAR(64) PRIMARY KEY,
+        batch_id VARCHAR(64) NOT NULL,
+        row_number INT NOT NULL,
+        cells_json MEDIUMTEXT NOT NULL,
+        search_text MEDIUMTEXT NOT NULL,
+        ticket_no VARCHAR(120) NULL,
+        customer_name VARCHAR(180) NULL,
+        customer_phone VARCHAR(80) NULL,
+        source_category VARCHAR(120) NULL,
+        source_date VARCHAR(80) NULL,
+        is_eliminated TINYINT(1) NOT NULL DEFAULT 0,
+        elimination_reason VARCHAR(255) NULL,
+        distribution_status ENUM('unassigned', 'assigned') NOT NULL DEFAULT 'unassigned',
+        assigned_to_user_id VARCHAR(64) NULL,
+        assigned_by_user_id VARCHAR(64) NULL,
+        assigned_at VARCHAR(40) NULL,
+        call_status ENUM('pending', 'callback', 'completed') NOT NULL DEFAULT 'pending',
+        service_type ENUM('keluhan', 'new_activation') NULL,
+        call_outcome VARCHAR(64) NULL,
+        conformity_status ENUM('sesuai', 'tidak_sesuai', 'belum_terkonfirmasi') NULL,
+        discrepancy_reason TEXT NULL,
+        agent_notes TEXT NULL,
+        callback_at VARCHAR(40) NULL,
+        form_submitted_at VARCHAR(40) NULL,
+        form_updated_at VARCHAR(40) NULL,
+        form_updated_by_user_id VARCHAR(64) NULL,
+        created_at VARCHAR(40) NOT NULL,
+        updated_at VARCHAR(40) NOT NULL,
+        INDEX idx_cx_tickets_batch (batch_id, is_eliminated, distribution_status),
+        INDEX idx_cx_tickets_agent (assigned_to_user_id, call_status),
+        INDEX idx_cx_tickets_submitted (form_submitted_at),
+        CONSTRAINT fk_cx_tickets_batch
+          FOREIGN KEY (batch_id) REFERENCES cx_batches(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS cx_elimination_presets (
+        id VARCHAR(64) PRIMARY KEY,
+        name VARCHAR(120) NOT NULL,
+        rules_json LONGTEXT NOT NULL,
+        created_by_user_id VARCHAR(64) NOT NULL,
+        created_at VARCHAR(40) NOT NULL,
+        updated_at VARCHAR(40) NOT NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
   };
 
   const seedInitialRecords = async (conn: PoolConnection) => {
@@ -171,14 +264,15 @@ export function createDatabaseHandle(config: ServerConfig): DatabaseHandle {
     if (userCount === 0) {
       const now = new Date().toISOString();
       await conn.query(
-        `INSERT INTO users (id, name, username, password_hash, role, is_active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 1, ?, ?), (?, ?, ?, ?, ?, 1, ?, ?)`,
+        `INSERT INTO users (id, name, username, password_hash, role, sub_role, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?), (?, ?, ?, ?, ?, ?, 1, ?, ?), (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
         [
           'usr_admin_1',
           'Administrator',
           'admin',
           hashPassword(config.seedAdminPassword),
           'admin',
+          null,
           now,
           now,
           'usr_cso_1',
@@ -186,6 +280,15 @@ export function createDatabaseHandle(config: ServerConfig): DatabaseHandle {
           'cso',
           hashPassword(config.seedCsoPassword),
           'cso',
+          null,
+          now,
+          now,
+          'usr_agent_1',
+          'Agent Customer Experience',
+          'agent',
+          hashPassword(config.seedAgentPassword),
+          'agent',
+          'Agent Customer Experience',
           now,
           now,
         ],

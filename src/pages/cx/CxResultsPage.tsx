@@ -1,0 +1,536 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowRightLeft,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardList,
+  Download,
+  Eye,
+  FileSpreadsheet,
+  FilterX,
+  Pencil,
+  RefreshCw,
+  Search,
+} from 'lucide-react';
+import { CxCallFormModal } from '../../components/cx/CxCallFormModal';
+import { CxReassignModal } from '../../components/cx/CxReassignModal';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
+import { apiClient, ApiClientError } from '../../services/api/apiClient';
+import type {
+  CxAgentStatus,
+  CxBatchRecord,
+  CxCallStatus,
+  CxConformityStatus,
+  CxServiceType,
+  CxTicketRecord,
+  SpreadsheetColumn,
+} from '../../types/spreadsheet';
+import {
+  CX_CALL_OUTCOME_LABELS,
+  CX_CALL_STATUS_META,
+  CX_CONFORMITY_META,
+  CX_SERVICE_TYPE_LABELS,
+  downloadBlobFile,
+} from '../../utils/cxLabels';
+import { formatDateTime, formatNumber } from '../../utils/formatters';
+
+export function CxResultsPage() {
+  const { user } = useAuth();
+  const { showToast } = useToast();
+
+  const [batches, setBatches] = useState<CxBatchRecord[]>([]);
+  const [agents, setAgents] = useState<CxAgentStatus[]>([]);
+
+  const [batchId, setBatchId] = useState('');
+  const [agentFilterId, setAgentFilterId] = useState('');
+  const [serviceType, setServiceType] = useState<'' | CxServiceType>('');
+  const [conformityStatus, setConformityStatus] = useState<'' | CxConformityStatus>('');
+  const [callStatus, setCallStatus] = useState<'' | CxCallStatus>('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+
+  const [tickets, setTickets] = useState<CxTicketRecord[]>([]);
+  const [totalItems, setTotalItems] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState<'xlsx' | 'csv' | null>(null);
+
+  const [selectedTicket, setSelectedTicket] = useState<CxTicketRecord | null>(null);
+  const [reassignTarget, setReassignTarget] = useState<CxTicketRecord | null>(null);
+
+  const loadMeta = useCallback(async () => {
+    try {
+      const [bRes, aRes] = await Promise.all([
+        apiClient.cxListBatches(),
+        apiClient.cxGetAgents(),
+      ]);
+      setBatches(bRes.batches);
+      setAgents(aRes.agents);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const loadResults = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await apiClient.cxQueryTickets({
+        scope: 'results',
+        batchId: batchId || undefined,
+        assignedToUserId: agentFilterId || undefined,
+        serviceType: serviceType || undefined,
+        conformityStatus: conformityStatus || undefined,
+        callStatus: callStatus || undefined,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+        q: search || undefined,
+        page,
+        pageSize: 20,
+      });
+      setTickets(res.items);
+      setTotalItems(res.totalItems);
+      setTotalPages(res.totalPages);
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError ? err.message : 'Gagal memuat hasil pengisian CX.';
+      showToast({ title: 'Error', description: msg, tone: 'error' });
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    batchId,
+    agentFilterId,
+    serviceType,
+    conformityStatus,
+    callStatus,
+    dateFrom,
+    dateTo,
+    search,
+    page,
+    showToast,
+  ]);
+
+  useEffect(() => {
+    void loadMeta();
+  }, [loadMeta]);
+
+  useEffect(() => {
+    void loadResults();
+  }, [loadResults]);
+
+  const columnsByBatch = new Map<string, SpreadsheetColumn[]>(
+    batches.map((b) => [b.id, b.columns]),
+  );
+
+  const hasActiveFilters = Boolean(
+    batchId || agentFilterId || serviceType || conformityStatus || callStatus || dateFrom || dateTo || search,
+  );
+
+  const handleResetFilters = () => {
+    setBatchId('');
+    setAgentFilterId('');
+    setServiceType('');
+    setConformityStatus('');
+    setCallStatus('');
+    setDateFrom('');
+    setDateTo('');
+    setSearch('');
+    setPage(1);
+  };
+
+  const handleExport = async (format: 'xlsx' | 'csv') => {
+    setExporting(format);
+    try {
+      const blob = await apiClient.cxExportResults(format, {
+        batchId: batchId || undefined,
+        assignedToUserId: agentFilterId || undefined,
+        serviceType: serviceType || undefined,
+        conformityStatus: conformityStatus || undefined,
+        callStatus: callStatus || undefined,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+        q: search || undefined,
+      });
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadBlobFile(blob, `hasil-cx-${stamp}.${format}`);
+      showToast({ title: `Ekspor .${format} selesai`, tone: 'success' });
+    } catch (err) {
+      const msg = err instanceof ApiClientError ? err.message : 'Gagal mengekspor laporan.';
+      showToast({ title: 'Ekspor gagal', description: msg, tone: 'error' });
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const canEditTicket = (ticket: CxTicketRecord) =>
+    user?.role === 'admin' || ticket.assignedToUserId === user?.id;
+
+  return (
+    <div className="space-y-4">
+      <section className="rounded-xl border border-border bg-white p-3.5 shadow-xs space-y-2.5">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+          <div className="relative xl:col-span-2">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-text-secondary"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              aria-label="Cari hasil pengisian"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Cari tiket, customer, agent, catatan..."
+              className="h-9 w-full rounded-lg border border-border bg-white py-1.5 pr-3 pl-8 text-xs"
+            />
+          </div>
+
+          <select
+            aria-label="Filter batch"
+            value={batchId}
+            onChange={(e) => {
+              setBatchId(e.target.value);
+              setPage(1);
+            }}
+            className="h-9 rounded-lg border border-border bg-white px-2.5 text-xs"
+          >
+            <option value="">Semua Batch</option>
+            {batches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.batchName}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter Agent CX"
+            value={agentFilterId}
+            onChange={(e) => {
+              setAgentFilterId(e.target.value);
+              setPage(1);
+            }}
+            className="h-9 rounded-lg border border-border bg-white px-2.5 text-xs"
+          >
+            <option value="">Semua Agent CX</option>
+            {agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter jenis layanan"
+            value={serviceType}
+            onChange={(e) => {
+              setServiceType(e.target.value as '' | CxServiceType);
+              setPage(1);
+            }}
+            className="h-9 rounded-lg border border-border bg-white px-2.5 text-xs"
+          >
+            <option value="">Semua Layanan</option>
+            <option value="keluhan">Keluhan</option>
+            <option value="new_activation">New Activation</option>
+          </select>
+
+          <select
+            aria-label="Filter kesesuaian"
+            value={conformityStatus}
+            onChange={(e) => {
+              setConformityStatus(e.target.value as '' | CxConformityStatus);
+              setPage(1);
+            }}
+            className="h-9 rounded-lg border border-border bg-white px-2.5 text-xs"
+          >
+            <option value="">Semua Kesesuaian</option>
+            <option value="sesuai">Sesuai</option>
+            <option value="tidak_sesuai">Tidak Sesuai</option>
+            <option value="belum_terkonfirmasi">Belum Terkonfirmasi</option>
+          </select>
+
+          <select
+            aria-label="Filter status antrean"
+            value={callStatus}
+            onChange={(e) => {
+              setCallStatus(e.target.value as '' | CxCallStatus);
+              setPage(1);
+            }}
+            className="h-9 rounded-lg border border-border bg-white px-2.5 text-xs"
+          >
+            <option value="">Semua Status</option>
+            <option value="completed">Selesai</option>
+            <option value="callback">Callback</option>
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <input
+              type="date"
+              aria-label="Tanggal mulai"
+              value={dateFrom}
+              onChange={(e) => {
+                setDateFrom(e.target.value);
+                setPage(1);
+              }}
+              className="h-8 rounded-lg border border-border bg-white px-2 text-xs"
+            />
+            <span className="text-text-secondary">–</span>
+            <input
+              type="date"
+              aria-label="Tanggal akhir"
+              value={dateTo}
+              onChange={(e) => {
+                setDateTo(e.target.value);
+                setPage(1);
+              }}
+              className="h-8 rounded-lg border border-border bg-white px-2 text-xs"
+            />
+            {hasActiveFilters ? (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-secondary hover:bg-slate-50 hover:text-text-primary"
+              >
+                <FilterX className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Reset</span>
+              </button>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleExport('xlsx')}
+              disabled={exporting !== null}
+              className="inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-border bg-white px-3 text-xs font-semibold text-text-primary hover:bg-slate-50 disabled:opacity-50"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 text-success" aria-hidden="true" />
+              <span>{exporting === 'xlsx' ? 'Ekspor…' : 'Ekspor .xlsx'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExport('csv')}
+              disabled={exporting !== null}
+              className="inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-border bg-white px-3 text-xs font-semibold text-text-primary hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              <span>{exporting === 'csv' ? 'Ekspor…' : 'Ekspor .csv'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadResults()}
+              disabled={loading}
+              className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>Refresh</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {loading && tickets.length === 0 ? (
+        <div className="rounded-xl border border-border bg-white p-8 text-center text-xs text-text-secondary">
+          Memuat hasil pengisian…
+        </div>
+      ) : tickets.length === 0 ? (
+        <EmptyState
+          icon={ClipboardList}
+          title="Belum ada hasil pengisian"
+          description="Form call yang sudah diisi di Bucket akan tampil di sini."
+        />
+      ) : (
+        <section className="overflow-hidden rounded-xl border border-border bg-white shadow-xs">
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="border-b border-border bg-slate-50 text-[11px] font-semibold uppercase text-slate-600">
+                <tr>
+                  <th className="px-4 py-2.5">Tiket &amp; Customer</th>
+                  <th className="px-3 py-2.5">Agent CX</th>
+                  <th className="px-3 py-2.5">Layanan</th>
+                  <th className="px-3 py-2.5">Panggilan</th>
+                  <th className="px-3 py-2.5">Kesesuaian</th>
+                  <th className="px-3 py-2.5">Temuan / Catatan</th>
+                  <th className="px-3 py-2.5">Waktu</th>
+                  <th className="px-4 py-2.5 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {tickets.map((t) => {
+                  const editable = canEditTicket(t);
+                  return (
+                    <tr
+                      key={t.id}
+                      onClick={() => setSelectedTicket(t)}
+                      className="cursor-pointer hover:bg-primary/4"
+                    >
+                      <td className="px-4 py-2.5">
+                        <p className="font-mono font-semibold text-primary">
+                          {t.ticketNo || `#${t.rowNumber}`}
+                        </p>
+                        <p className="font-medium text-text-primary">{t.customerName || '—'}</p>
+                        <p className="font-mono text-[11px] text-text-secondary">
+                          {t.customerPhone || ''}
+                        </p>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <p className="font-semibold text-text-primary">
+                          {t.assignedToName || '—'}
+                        </p>
+                        <p className="text-[11px] text-text-secondary">{t.batchName || ''}</p>
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        {t.serviceType ? (
+                          <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                            {CX_SERVICE_TYPE_LABELS[t.serviceType]}
+                          </span>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="space-y-1">
+                          <span
+                            className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                              CX_CALL_STATUS_META[t.callStatus].badgeClass
+                            }`}
+                          >
+                            {CX_CALL_STATUS_META[t.callStatus].label}
+                          </span>
+                          {t.callOutcome ? (
+                            <p className="text-[11px] text-text-secondary">
+                              {CX_CALL_OUTCOME_LABELS[t.callOutcome]}
+                            </p>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        {t.conformityStatus ? (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                              CX_CONFORMITY_META[t.conformityStatus].badgeClass
+                            }`}
+                          >
+                            {CX_CONFORMITY_META[t.conformityStatus].label}
+                          </span>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td className="max-w-64 px-3 py-2.5">
+                        {t.discrepancyReason ? (
+                          <p className="font-medium text-danger">{t.discrepancyReason}</p>
+                        ) : null}
+                        {t.agentNotes ? (
+                          <p className="line-clamp-2 text-[11px] text-text-secondary">
+                            {t.agentNotes}
+                          </p>
+                        ) : !t.discrepancyReason ? (
+                          <span className="text-slate-300">—</span>
+                        ) : null}
+                      </td>
+                      <td className="px-3 py-2.5 text-[11px] text-text-secondary whitespace-nowrap">
+                        {formatDateTime(t.formUpdatedAt || t.formSubmittedAt)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedTicket(t);
+                            }}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-primary hover:bg-slate-50"
+                          >
+                            {editable ? (
+                              <>
+                                <Pencil className="h-3 w-3 text-primary" aria-hidden="true" />
+                                <span>Edit</span>
+                              </>
+                            ) : (
+                              <>
+                                <Eye className="h-3 w-3 text-text-secondary" aria-hidden="true" />
+                                <span>Detail</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setReassignTarget(t);
+                            }}
+                            title="Reassign ke Agent CX lain"
+                            aria-label="Reassign tiket"
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-white px-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                          >
+                            <ArrowRightLeft className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="flex items-center justify-between border-t border-border bg-slate-50/70 px-4 py-2 text-xs text-text-secondary">
+            <span className="tabular-nums">
+              {formatNumber(totalItems)} hasil • Hal {page}/{totalPages}
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page <= 1}
+                aria-label="Halaman sebelumnya"
+                className="inline-flex h-7.5 w-7.5 items-center justify-center rounded border border-border bg-white disabled:opacity-40"
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={page >= totalPages}
+                aria-label="Halaman berikutnya"
+                className="inline-flex h-7.5 w-7.5 items-center justify-center rounded border border-border bg-white disabled:opacity-40"
+              >
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      <CxCallFormModal
+        open={Boolean(selectedTicket)}
+        ticket={selectedTicket}
+        columns={selectedTicket ? (columnsByBatch.get(selectedTicket.batchId) ?? []) : []}
+        canEdit={selectedTicket ? canEditTicket(selectedTicket) : false}
+        onClose={() => setSelectedTicket(null)}
+        onSaved={() => {
+          void loadResults();
+        }}
+      />
+
+      <CxReassignModal
+        open={Boolean(reassignTarget)}
+        ticket={reassignTarget}
+        agents={agents}
+        onClose={() => setReassignTarget(null)}
+        onReassigned={() => {
+          void loadMeta();
+          void loadResults();
+        }}
+      />
+    </div>
+  );
+}

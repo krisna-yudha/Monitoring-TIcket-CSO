@@ -3,6 +3,8 @@ import { AppShell } from './components/layout/AppShell';
 import { AuthProvider, useOptionalAuth } from './context/AuthContext';
 import { SpreadsheetProvider } from './context/SpreadsheetContext';
 import { ToastProvider } from './context/ToastContext';
+import { AgentDashboardPage } from './pages/AgentDashboardPage';
+import { AdminCxMonitoringPage } from './pages/cx/AdminCxMonitoringPage';
 import { CsoMonitorPage } from './pages/CsoMonitorPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { LoginPage } from './pages/LoginPage';
@@ -14,6 +16,7 @@ function AdminShellRoutes() {
     <AppShell>
       <Routes>
         <Route path="/" element={<DashboardPage />} />
+        <Route path="/cx-monitoring" element={<AdminCxMonitoringPage />} />
         <Route path="/integrations" element={<SettingsPage defaultTab="spreadsheet" />} />
         <Route path="/viewer" element={<ViewerPage />} />
         <Route path="/users" element={<SettingsPage defaultTab="users" />} />
@@ -57,9 +60,18 @@ export function AppRoutes() {
     );
   }
 
+  if (auth.user.role === 'agent') {
+    return (
+      <Routes>
+        <Route path="/*" element={<AgentDashboardPage />} />
+      </Routes>
+    );
+  }
+
   return (
     <Routes>
       <Route path="/cso" element={<CsoMonitorPage />} />
+      <Route path="/agent/*" element={<AgentDashboardPage basePath="/agent" />} />
       <Route path="/*" element={<AdminShellRoutes />} />
     </Routes>
   );

@@ -1,0 +1,1243 @@
+import crypto from 'node:crypto';
+import type { Pool, RowDataPacket } from 'mysql2/promise';
+import { evaluateCxElimination } from '../services/cxEliminationService.js';
+import type {
+  CxAgentStatus,
+  CxBatchRecord,
+  CxCallOutcome,
+  CxCallStatus,
+  CxColumnMapping,
+  CxConformityStatus,
+  CxDashboardSummary,
+  CxDistributionMode,
+  CxEliminationConfig,
+  CxEliminationPreset,
+  CxServiceType,
+  CxTicketRecord,
+  SpreadsheetColumn,
+} from '../types/domain.js';
+
+interface CxBatchRowDb extends RowDataPacket {
+  id: string;
+  batch_name: string;
+  file_name: string;
+  sheet_name: string;
+  uploaded_by_user_id: string;
+  uploaded_by_name?: string | null;
+  columns_json: string;
+  column_mapping_json: string | null;
+  elimination_rules_json: string | null;
+  total_rows: number;
+  eligible_count: number;
+  eliminated_count: number;
+  distributed_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface CxTicketRowDb extends RowDataPacket {
+  id: string;
+  batch_id: string;
+  batch_name?: string | null;
+  row_number: number;
+  cells_json: string;
+  ticket_no: string | null;
+  customer_name: string | null;
+  customer_phone: string | null;
+  source_category: string | null;
+  source_date: string | null;
+  is_eliminated: number;
+  elimination_reason: string | null;
+  distribution_status: 'unassigned' | 'assigned';
+  assigned_to_user_id: string | null;
+  assigned_to_name?: string | null;
+  assigned_by_user_id: string | null;
+  assigned_at: string | null;
+  call_status: CxCallStatus;
+  service_type: CxServiceType | null;
+  call_outcome: CxCallOutcome | null;
+  conformity_status: CxConformityStatus | null;
+  discrepancy_reason: string | null;
+  agent_notes: string | null;
+  callback_at: string | null;
+  form_submitted_at: string | null;
+  form_updated_at: string | null;
+  form_updated_by_user_id: string | null;
+  form_updated_by_name?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface CxPresetRowDb extends RowDataPacket {
+  id: string;
+  name: string;
+  rules_json: string;
+  created_by_user_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface CxAgentStatsRowDb extends RowDataPacket {
+  id: string;
+  name: string;
+  username: string;
+  sub_role: string | null;
+  is_on_duty: number;
+  pending_count: number | string;
+  callback_count: number | string;
+  completed_count: number | string;
+  sesuai_count: number | string;
+  tidak_sesuai_count: number | string;
+  total_assigned_count: number | string;
+}
+
+const DEFAULT_ELIMINATION_CONFIG: CxEliminationConfig = {
+  dedupeByKeys: [],
+  requiredNonEmptyKeys: [],
+  filterMode: 'eliminate_matching',
+  filterRules: [],
+};
+
+const BATCH_INSERT_SIZE = 400;
+
+function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function buildSearchText(cells: Record<string, string>): string {
+  return Object.values(cells)
+    .map((v) => v.trim())
+    .filter(Boolean)
+    .join(' | ');
+}
+
+function extractMappedFields(cells: Record<string, string>, mapping: CxColumnMapping) {
+  const val = (key?: string | null) => {
+    if (!key) return null;
+    const trimmed = (cells[key] ?? '').trim();
+    return trimmed || null;
+  };
+  return {
+    ticketNo: val(mapping.ticketNoKey)?.slice(0, 120) ?? null,
+    customerName: val(mapping.customerNameKey)?.slice(0, 180) ?? null,
+    customerPhone: val(mapping.customerPhoneKey)?.slice(0, 80) ?? null,
+    sourceCategory: val(mapping.categoryKey)?.slice(0, 120) ?? null,
+    sourceDate: val(mapping.dateKey)?.slice(0, 80) ?? null,
+  };
+}
+
+function mapBatch(row: CxBatchRowDb): CxBatchRecord {
+  return {
+    id: row.id,
+    batchName: row.batch_name,
+    fileName: row.file_name,
+    sheetName: row.sheet_name,
+    uploadedByUserId: row.uploaded_by_user_id,
+    uploadedByName: row.uploaded_by_name ?? undefined,
+    columns: safeJsonParse<SpreadsheetColumn[]>(row.columns_json, []),
+    columnMapping: safeJsonParse<CxColumnMapping>(row.column_mapping_json, {}),
+    eliminationConfig: safeJsonParse<CxEliminationConfig>(
+      row.elimination_rules_json,
+      DEFAULT_ELIMINATION_CONFIG,
+    ),
+    totalRows: Number(row.total_rows ?? 0),
+    eligibleCount: Number(row.eligible_count ?? 0),
+    eliminatedCount: Number(row.eliminated_count ?? 0),
+    distributedCount: Number(row.distributed_count ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapTicket(row: CxTicketRowDb): CxTicketRecord {
+  return {
+    id: row.id,
+    batchId: row.batch_id,
+    batchName: row.batch_name ?? undefined,
+    rowNumber: Number(row.row_number),
+    cells: safeJsonParse<Record<string, string>>(row.cells_json, {}),
+    ticketNo: row.ticket_no,
+    customerName: row.customer_name,
+    customerPhone: row.customer_phone,
+    sourceCategory: row.source_category,
+    sourceDate: row.source_date,
+    isEliminated: Boolean(row.is_eliminated),
+    eliminationReason: row.elimination_reason,
+    distributionStatus: row.distribution_status,
+    assignedToUserId: row.assigned_to_user_id,
+    assignedToName: row.assigned_to_name ?? null,
+    assignedByUserId: row.assigned_by_user_id,
+    assignedAt: row.assigned_at,
+    callStatus: row.call_status,
+    serviceType: row.service_type,
+    callOutcome: row.call_outcome,
+    conformityStatus: row.conformity_status,
+    discrepancyReason: row.discrepancy_reason,
+    agentNotes: row.agent_notes,
+    callbackAt: row.callback_at,
+    formSubmittedAt: row.form_submitted_at,
+    formUpdatedAt: row.form_updated_at,
+    formUpdatedByUserId: row.form_updated_by_user_id,
+    formUpdatedByName: row.form_updated_by_name ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapPreset(row: CxPresetRowDb): CxEliminationPreset {
+  return {
+    id: row.id,
+    name: row.name,
+    config: safeJsonParse<CxEliminationConfig>(row.rules_json, DEFAULT_ELIMINATION_CONFIG),
+    createdByUserId: row.created_by_user_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export class CxRepositoryError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export class CxRepository {
+  constructor(private readonly pool: Pool) {}
+
+  async createBatchWithTickets(input: {
+    batchName: string;
+    fileName: string;
+    sheetName: string;
+    uploadedByUserId: string;
+    columns: SpreadsheetColumn[];
+    columnMapping: CxColumnMapping;
+    eliminationConfig: CxEliminationConfig;
+    rows: Array<{ rowNumber: number; cells: Record<string, string> }>;
+  }): Promise<CxBatchRecord> {
+    const now = new Date().toISOString();
+    const batchId = `cxb_${crypto.randomBytes(6).toString('hex')}`;
+    const evaluated = evaluateCxElimination(input.rows, input.columns, input.eliminationConfig);
+
+    const dbConn = await this.pool.getConnection();
+    try {
+      await dbConn.beginTransaction();
+      await dbConn.query(
+        `INSERT INTO cx_batches (
+          id, batch_name, file_name, sheet_name, uploaded_by_user_id,
+          columns_json, column_mapping_json, elimination_rules_json,
+          total_rows, eligible_count, eliminated_count, distributed_count,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        [
+          batchId,
+          input.batchName.trim() || input.fileName,
+          input.fileName,
+          input.sheetName,
+          input.uploadedByUserId,
+          JSON.stringify(input.columns),
+          JSON.stringify(input.columnMapping ?? {}),
+          JSON.stringify(input.eliminationConfig ?? DEFAULT_ELIMINATION_CONFIG),
+          evaluated.totalRows,
+          evaluated.eligibleCount,
+          evaluated.eliminatedCount,
+          now,
+          now,
+        ],
+      );
+
+      for (let i = 0; i < evaluated.rows.length; i += BATCH_INSERT_SIZE) {
+        const chunk = evaluated.rows.slice(i, i + BATCH_INSERT_SIZE);
+        const placeholders = chunk
+          .map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .join(', ');
+        const params: unknown[] = [];
+
+        for (const item of chunk) {
+          const ticketId = `cxt_${crypto.randomBytes(7).toString('hex')}`;
+          const mapped = extractMappedFields(item.cells, input.columnMapping);
+          params.push(
+            ticketId,
+            batchId,
+            item.rowNumber,
+            JSON.stringify(item.cells),
+            buildSearchText(item.cells),
+            mapped.ticketNo,
+            mapped.customerName,
+            mapped.customerPhone,
+            mapped.sourceCategory,
+            mapped.sourceDate,
+            item.isEliminated ? 1 : 0,
+            item.eliminationReason,
+            'unassigned',
+            'pending',
+            now,
+            now,
+            null,
+          );
+        }
+
+        await dbConn.query(
+          `INSERT INTO cx_tickets (
+            id, batch_id, row_number, cells_json, search_text,
+            ticket_no, customer_name, customer_phone, source_category, source_date,
+            is_eliminated, elimination_reason, distribution_status, call_status,
+            created_at, updated_at, service_type
+          ) VALUES ${placeholders}`,
+          params,
+        );
+      }
+
+      await dbConn.commit();
+    } catch (err) {
+      await dbConn.rollback();
+      throw err;
+    } finally {
+      dbConn.release();
+    }
+
+    const created = await this.getBatchById(batchId);
+    if (!created) {
+      throw new Error('Gagal membaca batch CX yang baru dibuat.');
+    }
+    return created;
+  }
+
+  async listBatches(): Promise<CxBatchRecord[]> {
+    const [rows] = await this.pool.query<CxBatchRowDb[]>(
+      `SELECT b.*, u.name AS uploaded_by_name
+       FROM cx_batches b
+       LEFT JOIN users u ON u.id = b.uploaded_by_user_id
+       ORDER BY b.created_at DESC`,
+    );
+    return rows.map(mapBatch);
+  }
+
+  async getBatchById(batchId: string): Promise<CxBatchRecord | null> {
+    const [rows] = await this.pool.query<CxBatchRowDb[]>(
+      `SELECT b.*, u.name AS uploaded_by_name
+       FROM cx_batches b
+       LEFT JOIN users u ON u.id = b.uploaded_by_user_id
+       WHERE b.id = ? LIMIT 1`,
+      [batchId],
+    );
+    return rows[0] ? mapBatch(rows[0]) : null;
+  }
+
+  async getBatchColumnValues(batchId: string): Promise<Record<string, string[]>> {
+    const batch = await this.getBatchById(batchId);
+    if (!batch) {
+      throw new CxRepositoryError(404, 'BATCH_NOT_FOUND', 'Batch upload CX tidak ditemukan.');
+    }
+
+    const [rows] = await this.pool.query<Array<RowDataPacket & { cells_json: string }>>(
+      'SELECT cells_json FROM cx_tickets WHERE batch_id = ? ORDER BY row_number ASC LIMIT 2500',
+      [batchId],
+    );
+
+    const sets = new Map<string, Set<string>>();
+    for (const col of batch.columns) {
+      sets.set(col.key, new Set());
+    }
+
+    for (const r of rows) {
+      const cells = safeJsonParse<Record<string, string>>(r.cells_json, {});
+      for (const col of batch.columns) {
+        const set = sets.get(col.key);
+        if (!set || set.size >= 80) continue;
+        const val = (cells[col.key] ?? '').trim();
+        if (val) set.add(val);
+      }
+    }
+
+    const result: Record<string, string[]> = {};
+    for (const [key, set] of sets.entries()) {
+      result[key] = Array.from(set).sort((a, b) => a.localeCompare(b));
+    }
+    return result;
+  }
+
+  async reapplyBatchElimination(
+    batchId: string,
+    updates: {
+      columnMapping?: CxColumnMapping;
+      eliminationConfig: CxEliminationConfig;
+    },
+  ): Promise<CxBatchRecord> {
+    const batch = await this.getBatchById(batchId);
+    if (!batch) {
+      throw new CxRepositoryError(404, 'BATCH_NOT_FOUND', 'Batch upload CX tidak ditemukan.');
+    }
+
+    const nextMapping = updates.columnMapping ?? batch.columnMapping;
+    const nextConfig = updates.eliminationConfig;
+    const now = new Date().toISOString();
+
+    const dbConn = await this.pool.getConnection();
+    try {
+      await dbConn.beginTransaction();
+
+      const [ticketRows] = await dbConn.query<CxTicketRowDb[]>(
+        'SELECT * FROM cx_tickets WHERE batch_id = ? ORDER BY row_number ASC FOR UPDATE',
+        [batchId],
+      );
+
+      const parsedRows = ticketRows.map((row) => ({
+        id: row.id,
+        rowNumber: Number(row.row_number),
+        distributionStatus: row.distribution_status,
+        wasEliminated: Boolean(row.is_eliminated),
+        wasReason: row.elimination_reason,
+        cells: safeJsonParse<Record<string, string>>(row.cells_json, {}),
+      }));
+
+      // Already-assigned tickets stay eligible, but seed dedupe keys if configured.
+      const dedupeKeys = (nextConfig.dedupeByKeys ?? []).filter(Boolean);
+      const assignedKeys = new Set<string>();
+      if (dedupeKeys.length > 0) {
+        for (const item of parsedRows) {
+          if (item.distributionStatus === 'assigned' && !item.wasEliminated) {
+            const parts = dedupeKeys.map((k) => (item.cells[k] ?? '').trim().toLowerCase());
+            if (parts.some((p) => p.length > 0)) {
+              assignedKeys.add(parts.join('\u0001'));
+            }
+          }
+        }
+      }
+
+      const unassignedInput = parsedRows
+        .filter((item) => item.distributionStatus === 'unassigned')
+        .map((item) => ({ rowNumber: item.rowNumber, cells: item.cells }));
+      const evaluated = evaluateCxElimination(unassignedInput, batch.columns, nextConfig);
+      const evalByRowNum = new Map(evaluated.rows.map((e) => [e.rowNumber, e]));
+
+      let eligibleCount = 0;
+      let eliminatedCount = 0;
+      let distributedCount = 0;
+
+      for (const item of parsedRows) {
+        const mapped = extractMappedFields(item.cells, nextMapping);
+
+        if (item.distributionStatus === 'assigned') {
+          distributedCount += 1;
+          if (item.wasEliminated) {
+            eliminatedCount += 1;
+          } else {
+            eligibleCount += 1;
+          }
+          await dbConn.query(
+            `UPDATE cx_tickets
+             SET ticket_no = ?, customer_name = ?, customer_phone = ?, source_category = ?, source_date = ?, updated_at = ?
+             WHERE id = ?`,
+            [
+              mapped.ticketNo,
+              mapped.customerName,
+              mapped.customerPhone,
+              mapped.sourceCategory,
+              mapped.sourceDate,
+              now,
+              item.id,
+            ],
+          );
+          continue;
+        }
+
+        const evalRes = evalByRowNum.get(item.rowNumber);
+        let isEliminated = evalRes?.isEliminated ?? false;
+        let eliminationReason = evalRes?.eliminationReason ?? null;
+
+        if (!isEliminated && dedupeKeys.length > 0) {
+          const parts = dedupeKeys.map((k) => (item.cells[k] ?? '').trim().toLowerCase());
+          const composite = parts.join('\u0001');
+          if (parts.some((p) => p.length > 0) && assignedKeys.has(composite)) {
+            isEliminated = true;
+            eliminationReason = 'Data duplikat dengan tiket yang sudah didistribusikan';
+          }
+        }
+
+        if (isEliminated) {
+          eliminatedCount += 1;
+        } else {
+          eligibleCount += 1;
+        }
+
+        await dbConn.query(
+          `UPDATE cx_tickets
+           SET ticket_no = ?, customer_name = ?, customer_phone = ?, source_category = ?, source_date = ?,
+               is_eliminated = ?, elimination_reason = ?, updated_at = ?
+           WHERE id = ?`,
+          [
+            mapped.ticketNo,
+            mapped.customerName,
+            mapped.customerPhone,
+            mapped.sourceCategory,
+            mapped.sourceDate,
+            isEliminated ? 1 : 0,
+            eliminationReason,
+            now,
+            item.id,
+          ],
+        );
+      }
+
+      await dbConn.query(
+        `UPDATE cx_batches
+         SET column_mapping_json = ?, elimination_rules_json = ?,
+             eligible_count = ?, eliminated_count = ?, distributed_count = ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          JSON.stringify(nextMapping),
+          JSON.stringify(nextConfig),
+          eligibleCount,
+          eliminatedCount,
+          distributedCount,
+          now,
+          batchId,
+        ],
+      );
+
+      await dbConn.commit();
+    } catch (err) {
+      await dbConn.rollback();
+      throw err;
+    } finally {
+      dbConn.release();
+    }
+
+    const updated = await this.getBatchById(batchId);
+    if (!updated) {
+      throw new Error('Batch tidak ditemukan setelah pembaruan eliminasi.');
+    }
+    return updated;
+  }
+
+  async deleteBatch(batchId: string): Promise<boolean> {
+    const [result] = await this.pool.query('DELETE FROM cx_batches WHERE id = ?', [batchId]);
+    return (result as { affectedRows: number }).affectedRows > 0;
+  }
+
+  async listPresets(): Promise<CxEliminationPreset[]> {
+    const [rows] = await this.pool.query<CxPresetRowDb[]>(
+      'SELECT * FROM cx_elimination_presets ORDER BY updated_at DESC',
+    );
+    return rows.map(mapPreset);
+  }
+
+  async createPreset(input: {
+    name: string;
+    config: CxEliminationConfig;
+    createdByUserId: string;
+  }): Promise<CxEliminationPreset> {
+    const now = new Date().toISOString();
+    const id = `cxp_${crypto.randomBytes(6).toString('hex')}`;
+    await this.pool.query(
+      `INSERT INTO cx_elimination_presets (id, name, rules_json, created_by_user_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, input.name.trim(), JSON.stringify(input.config), input.createdByUserId, now, now],
+    );
+    return {
+      id,
+      name: input.name.trim(),
+      config: input.config,
+      createdByUserId: input.createdByUserId,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  async deletePreset(id: string): Promise<boolean> {
+    const [result] = await this.pool.query('DELETE FROM cx_elimination_presets WHERE id = ?', [id]);
+    return (result as { affectedRows: number }).affectedRows > 0;
+  }
+
+  async listAgentStatuses(filters?: {
+    batchId?: string;
+    dateFrom?: string;
+    dateTo?: string;
+  }): Promise<CxAgentStatus[]> {
+    const ticketFilters: string[] = ['t.is_eliminated = 0', "t.distribution_status = 'assigned'"];
+    const params: unknown[] = [];
+
+    if (filters?.batchId) {
+      ticketFilters.push('t.batch_id = ?');
+      params.push(filters.batchId);
+    }
+    if (filters?.dateFrom) {
+      ticketFilters.push('COALESCE(t.form_submitted_at, t.assigned_at, t.created_at) >= ?');
+      params.push(filters.dateFrom);
+    }
+    if (filters?.dateTo) {
+      const endBound =
+        filters.dateTo.length === 10 ? `${filters.dateTo}T23:59:59.999Z` : filters.dateTo;
+      ticketFilters.push('COALESCE(t.form_submitted_at, t.assigned_at, t.created_at) <= ?');
+      params.push(endBound);
+    }
+
+    const [rows] = await this.pool.query<CxAgentStatsRowDb[]>(
+      `SELECT
+        u.id, u.name, u.username, u.sub_role, u.is_on_duty,
+        COALESCE(SUM(CASE WHEN t.call_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_count,
+        COALESCE(SUM(CASE WHEN t.call_status = 'callback' THEN 1 ELSE 0 END), 0) AS callback_count,
+        COALESCE(SUM(CASE WHEN t.call_status = 'completed' THEN 1 ELSE 0 END), 0) AS completed_count,
+        COALESCE(SUM(CASE WHEN t.conformity_status = 'sesuai' THEN 1 ELSE 0 END), 0) AS sesuai_count,
+        COALESCE(SUM(CASE WHEN t.conformity_status = 'tidak_sesuai' THEN 1 ELSE 0 END), 0) AS tidak_sesuai_count,
+        COUNT(t.id) AS total_assigned_count
+       FROM users u
+       LEFT JOIN cx_tickets t
+         ON t.assigned_to_user_id = u.id AND ${ticketFilters.join(' AND ')}
+       WHERE u.role = 'agent' AND u.is_active = 1
+       GROUP BY u.id, u.name, u.username, u.sub_role, u.is_on_duty
+       ORDER BY u.is_on_duty DESC, u.name ASC`,
+      params,
+    );
+
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      username: r.username,
+      subRole: r.sub_role ?? null,
+      isOnDuty: Boolean(r.is_on_duty),
+      pendingCount: Number(r.pending_count ?? 0),
+      callbackCount: Number(r.callback_count ?? 0),
+      completedCount: Number(r.completed_count ?? 0),
+      sesuaiCount: Number(r.sesuai_count ?? 0),
+      tidakSesuaiCount: Number(r.tidak_sesuai_count ?? 0),
+      totalAssignedCount: Number(r.total_assigned_count ?? 0),
+    }));
+  }
+
+  async distributeBatchTickets(input: {
+    batchId: string;
+    mode: CxDistributionMode;
+    agentIds?: string[];
+    globalQuota?: number;
+    perAgentQuotas?: Record<string, number>;
+    assignedByUserId: string;
+  }): Promise<{
+    batch: CxBatchRecord;
+    assignedCount: number;
+    remainingUnassignedCount: number;
+    breakdown: Array<{ agentId: string; agentName: string; count: number }>;
+  }> {
+    const now = new Date().toISOString();
+    const dbConn = await this.pool.getConnection();
+    const breakdown: Array<{ agentId: string; agentName: string; count: number }> = [];
+    let assignedCount = 0;
+    let remainingUnassignedCount = 0;
+
+    try {
+      await dbConn.beginTransaction();
+
+      const [batchRows] = await dbConn.query<CxBatchRowDb[]>(
+        'SELECT * FROM cx_batches WHERE id = ? LIMIT 1 FOR UPDATE',
+        [input.batchId],
+      );
+      if (!batchRows[0]) {
+        throw new CxRepositoryError(404, 'BATCH_NOT_FOUND', 'Batch upload CX tidak ditemukan.');
+      }
+
+      const [dutyAgents] = await dbConn.query<
+        Array<RowDataPacket & { id: string; name: string }>
+      >(
+        "SELECT id, name FROM users WHERE role = 'agent' AND is_active = 1 AND is_on_duty = 1 ORDER BY name ASC",
+      );
+
+      const requestedIds = new Set((input.agentIds ?? []).filter(Boolean));
+      const targetAgents =
+        requestedIds.size > 0
+          ? dutyAgents.filter((a) => requestedIds.has(a.id))
+          : dutyAgents;
+
+      if (targetAgents.length === 0) {
+        throw new CxRepositoryError(
+          400,
+          'NO_ON_DUTY_AGENTS',
+          'Tidak ada Agent CX yang berstatus On-Duty untuk menerima distribusi.',
+        );
+      }
+
+      const [ticketRows] = await dbConn.query<Array<RowDataPacket & { id: string }>>(
+        `SELECT id FROM cx_tickets
+         WHERE batch_id = ? AND is_eliminated = 0 AND distribution_status = 'unassigned'
+         ORDER BY row_number ASC FOR UPDATE`,
+        [input.batchId],
+      );
+
+      if (ticketRows.length === 0) {
+        throw new CxRepositoryError(
+          400,
+          'NO_ELIGIBLE_TICKETS',
+          'Tidak ada tiket lolos eliminasi yang menunggu distribusi pada batch ini.',
+        );
+      }
+
+      const assignments = new Map<string, string[]>();
+      const quotaLeft = new Map<string, number>();
+
+      for (const agent of targetAgents) {
+        assignments.set(agent.id, []);
+        if (input.mode === 'global_quota') {
+          const cap = Math.max(0, Math.floor(Number(input.globalQuota ?? 0)));
+          quotaLeft.set(agent.id, cap);
+        } else if (input.mode === 'per_agent_quota') {
+          const cap = Math.max(0, Math.floor(Number(input.perAgentQuotas?.[agent.id] ?? 0)));
+          quotaLeft.set(agent.id, cap);
+        } else {
+          quotaLeft.set(agent.id, Number.MAX_SAFE_INTEGER);
+        }
+      }
+
+      let cursor = 0;
+      for (const ticket of ticketRows) {
+        let assigned = false;
+        for (let attempt = 0; attempt < targetAgents.length; attempt += 1) {
+          const idx = (cursor + attempt) % targetAgents.length;
+          const agent = targetAgents[idx]!;
+          const rem = quotaLeft.get(agent.id) ?? 0;
+          if (rem > 0) {
+            assignments.get(agent.id)!.push(ticket.id);
+            quotaLeft.set(agent.id, rem - 1);
+            cursor = (idx + 1) % targetAgents.length;
+            assigned = true;
+            assignedCount += 1;
+            break;
+          }
+        }
+        if (!assigned) {
+          break;
+        }
+      }
+
+      remainingUnassignedCount = ticketRows.length - assignedCount;
+
+      if (assignedCount === 0) {
+        throw new CxRepositoryError(
+          400,
+          'ZERO_QUOTA',
+          'Total kuota distribusi bernilai 0 sehingga tidak ada tiket yang terdistribusi.',
+        );
+      }
+
+      for (const agent of targetAgents) {
+        const ids = assignments.get(agent.id) ?? [];
+        breakdown.push({ agentId: agent.id, agentName: agent.name, count: ids.length });
+        if (ids.length === 0) continue;
+
+        for (let i = 0; i < ids.length; i += BATCH_INSERT_SIZE) {
+          const chunk = ids.slice(i, i + BATCH_INSERT_SIZE);
+          const placeholders = chunk.map(() => '?').join(', ');
+          await dbConn.query(
+            `UPDATE cx_tickets
+             SET distribution_status = 'assigned',
+                 assigned_to_user_id = ?,
+                 assigned_by_user_id = ?,
+                 assigned_at = ?,
+                 updated_at = ?
+             WHERE id IN (${placeholders})`,
+            [agent.id, input.assignedByUserId, now, now, ...chunk],
+          );
+        }
+      }
+
+      await dbConn.query(
+        `UPDATE cx_batches b
+         SET distributed_count = (
+           SELECT COUNT(*) FROM cx_tickets t
+           WHERE t.batch_id = b.id AND t.is_eliminated = 0 AND t.distribution_status = 'assigned'
+         ),
+         updated_at = ?
+         WHERE b.id = ?`,
+        [now, input.batchId],
+      );
+
+      await dbConn.commit();
+    } catch (err) {
+      await dbConn.rollback();
+      throw err;
+    } finally {
+      dbConn.release();
+    }
+
+    const updatedBatch = await this.getBatchById(input.batchId);
+    if (!updatedBatch) {
+      throw new Error('Batch tidak ditemukan setelah distribusi.');
+    }
+
+    return {
+      batch: updatedBatch,
+      assignedCount,
+      remainingUnassignedCount,
+      breakdown,
+    };
+  }
+
+  async reassignTicket(
+    ticketId: string,
+    toAgentId: string,
+    actorUserId: string,
+  ): Promise<CxTicketRecord> {
+    const now = new Date().toISOString();
+    const dbConn = await this.pool.getConnection();
+    try {
+      await dbConn.beginTransaction();
+
+      const [agentRows] = await dbConn.query<Array<RowDataPacket & { id: string }>>(
+        "SELECT id FROM users WHERE id = ? AND role = 'agent' AND is_active = 1 LIMIT 1",
+        [toAgentId],
+      );
+      if (!agentRows[0]) {
+        throw new CxRepositoryError(
+          404,
+          'AGENT_NOT_FOUND',
+          'Agent CX tujuan tidak ditemukan atau tidak aktif.',
+        );
+      }
+
+      const [ticketRows] = await dbConn.query<CxTicketRowDb[]>(
+        'SELECT * FROM cx_tickets WHERE id = ? LIMIT 1 FOR UPDATE',
+        [ticketId],
+      );
+      const ticket = ticketRows[0];
+      if (!ticket) {
+        throw new CxRepositoryError(404, 'TICKET_NOT_FOUND', 'Tiket CX tidak ditemukan.');
+      }
+      if (ticket.is_eliminated) {
+        throw new CxRepositoryError(
+          400,
+          'TICKET_ELIMINATED',
+          'Tiket yang tereliminasi tidak dapat didistribusikan atau di-reassign.',
+        );
+      }
+
+      await dbConn.query(
+        `UPDATE cx_tickets
+         SET distribution_status = 'assigned',
+             assigned_to_user_id = ?,
+             assigned_by_user_id = ?,
+             assigned_at = ?,
+             updated_at = ?
+         WHERE id = ?`,
+        [toAgentId, actorUserId, now, now, ticketId],
+      );
+
+      await dbConn.query(
+        `UPDATE cx_batches b
+         SET distributed_count = (
+           SELECT COUNT(*) FROM cx_tickets t
+           WHERE t.batch_id = b.id AND t.is_eliminated = 0 AND t.distribution_status = 'assigned'
+         ),
+         updated_at = ?
+         WHERE b.id = ?`,
+        [now, ticket.batch_id],
+      );
+
+      await dbConn.commit();
+    } catch (err) {
+      await dbConn.rollback();
+      throw err;
+    } finally {
+      dbConn.release();
+    }
+
+    const updated = await this.getTicketById(ticketId);
+    if (!updated) {
+      throw new Error('Tiket tidak ditemukan setelah reassign.');
+    }
+    return updated;
+  }
+
+  async getTicketById(ticketId: string): Promise<CxTicketRecord | null> {
+    const [rows] = await this.pool.query<CxTicketRowDb[]>(
+      `SELECT t.*,
+              b.batch_name,
+              assignee.name AS assigned_to_name,
+              updater.name AS form_updated_by_name
+       FROM cx_tickets t
+       LEFT JOIN cx_batches b ON b.id = t.batch_id
+       LEFT JOIN users assignee ON assignee.id = t.assigned_to_user_id
+       LEFT JOIN users updater ON updater.id = t.form_updated_by_user_id
+       WHERE t.id = ? LIMIT 1`,
+      [ticketId],
+    );
+    return rows[0] ? mapTicket(rows[0]) : null;
+  }
+
+  private buildTicketFilterQuery(filters: {
+    batchId?: string;
+    scope?: 'all' | 'eligible' | 'eliminated' | 'unassigned' | 'assigned' | 'bucket' | 'results';
+    assignedToUserId?: string;
+    callStatus?: CxCallStatus;
+    serviceType?: CxServiceType;
+    callOutcome?: CxCallOutcome;
+    conformityStatus?: CxConformityStatus;
+    category?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    q?: string;
+  }): { whereSql: string; params: unknown[]; orderSql: string } {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (filters.batchId) {
+      clauses.push('t.batch_id = ?');
+      params.push(filters.batchId);
+    }
+
+    switch (filters.scope) {
+      case 'eligible':
+        clauses.push('t.is_eliminated = 0');
+        break;
+      case 'eliminated':
+        clauses.push('t.is_eliminated = 1');
+        break;
+      case 'unassigned':
+        clauses.push("t.is_eliminated = 0 AND t.distribution_status = 'unassigned'");
+        break;
+      case 'assigned':
+      case 'bucket':
+        clauses.push("t.is_eliminated = 0 AND t.distribution_status = 'assigned'");
+        break;
+      case 'results':
+        clauses.push(
+          "t.is_eliminated = 0 AND t.distribution_status = 'assigned' AND (t.form_submitted_at IS NOT NULL OR t.call_status <> 'pending')",
+        );
+        break;
+      default:
+        break;
+    }
+
+    if (filters.assignedToUserId) {
+      clauses.push('t.assigned_to_user_id = ?');
+      params.push(filters.assignedToUserId);
+    }
+    if (filters.callStatus) {
+      clauses.push('t.call_status = ?');
+      params.push(filters.callStatus);
+    }
+    if (filters.serviceType) {
+      clauses.push('t.service_type = ?');
+      params.push(filters.serviceType);
+    }
+    if (filters.callOutcome) {
+      clauses.push('t.call_outcome = ?');
+      params.push(filters.callOutcome);
+    }
+    if (filters.conformityStatus) {
+      clauses.push('t.conformity_status = ?');
+      params.push(filters.conformityStatus);
+    }
+    if (filters.category?.trim()) {
+      clauses.push("LOWER(COALESCE(t.source_category, '')) = LOWER(?)");
+      params.push(filters.category.trim());
+    }
+    if (filters.dateFrom) {
+      clauses.push('COALESCE(t.form_submitted_at, t.assigned_at, t.created_at) >= ?');
+      params.push(filters.dateFrom);
+    }
+    if (filters.dateTo) {
+      const endBound =
+        filters.dateTo.length === 10 ? `${filters.dateTo}T23:59:59.999Z` : filters.dateTo;
+      clauses.push('COALESCE(t.form_submitted_at, t.assigned_at, t.created_at) <= ?');
+      params.push(endBound);
+    }
+    if (filters.q?.trim()) {
+      const like = `%${filters.q.trim().toLowerCase()}%`;
+      clauses.push(
+        "(LOWER(t.search_text) LIKE ? OR LOWER(COALESCE(t.agent_notes, '')) LIKE ? OR LOWER(COALESCE(t.discrepancy_reason, '')) LIKE ? OR LOWER(COALESCE(assignee.name, '')) LIKE ?)",
+      );
+      params.push(like, like, like, like);
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+
+    let orderSql = 'ORDER BY t.created_at DESC, t.row_number ASC';
+    if (filters.scope === 'results') {
+      orderSql = 'ORDER BY COALESCE(t.form_updated_at, t.form_submitted_at, t.assigned_at) DESC, t.row_number ASC';
+    } else if (filters.scope === 'bucket') {
+      orderSql = "ORDER BY FIELD(t.call_status, 'pending', 'callback', 'completed'), t.assigned_at DESC, t.row_number ASC";
+    } else if (filters.batchId) {
+      orderSql = 'ORDER BY t.row_number ASC';
+    }
+
+    return { whereSql, params, orderSql };
+  }
+
+  async queryTickets(filters: {
+    batchId?: string;
+    scope?: 'all' | 'eligible' | 'eliminated' | 'unassigned' | 'assigned' | 'bucket' | 'results';
+    assignedToUserId?: string;
+    callStatus?: CxCallStatus;
+    serviceType?: CxServiceType;
+    callOutcome?: CxCallOutcome;
+    conformityStatus?: CxConformityStatus;
+    category?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<{
+    items: CxTicketRecord[];
+    totalItems: number;
+    page: number;
+    pageSize: number;
+    totalPages: number;
+  }> {
+    const pageSize = Math.max(1, Math.min(100, filters.pageSize ?? 25));
+    const { whereSql, params, orderSql } = this.buildTicketFilterQuery(filters);
+
+    const [countRows] = await this.pool.query<Array<RowDataPacket & { cnt: number }>>(
+      `SELECT COUNT(*) AS cnt
+       FROM cx_tickets t
+       LEFT JOIN users assignee ON assignee.id = t.assigned_to_user_id
+       ${whereSql}`,
+      params,
+    );
+    const totalItems = Number(countRows[0]?.cnt ?? 0);
+    const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+    const page = Math.max(1, Math.min(totalPages, filters.page ?? 1));
+    const offset = (page - 1) * pageSize;
+
+    const [rows] = await this.pool.query<CxTicketRowDb[]>(
+      `SELECT t.*,
+              b.batch_name,
+              assignee.name AS assigned_to_name,
+              updater.name AS form_updated_by_name
+       FROM cx_tickets t
+       LEFT JOIN cx_batches b ON b.id = t.batch_id
+       LEFT JOIN users assignee ON assignee.id = t.assigned_to_user_id
+       LEFT JOIN users updater ON updater.id = t.form_updated_by_user_id
+       ${whereSql}
+       ${orderSql}
+       LIMIT ? OFFSET ?`,
+      [...params, pageSize, offset],
+    );
+
+    return {
+      items: rows.map(mapTicket),
+      totalItems,
+      page,
+      pageSize,
+      totalPages,
+    };
+  }
+
+  async exportTickets(filters: {
+    batchId?: string;
+    scope?: 'all' | 'eligible' | 'eliminated' | 'unassigned' | 'assigned' | 'bucket' | 'results';
+    assignedToUserId?: string;
+    callStatus?: CxCallStatus;
+    serviceType?: CxServiceType;
+    callOutcome?: CxCallOutcome;
+    conformityStatus?: CxConformityStatus;
+    category?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    q?: string;
+  }): Promise<{ tickets: CxTicketRecord[]; columns: SpreadsheetColumn[] }> {
+    const { whereSql, params, orderSql } = this.buildTicketFilterQuery(filters);
+
+    const [rows] = await this.pool.query<CxTicketRowDb[]>(
+      `SELECT t.*,
+              b.batch_name,
+              assignee.name AS assigned_to_name,
+              updater.name AS form_updated_by_name
+       FROM cx_tickets t
+       LEFT JOIN cx_batches b ON b.id = t.batch_id
+       LEFT JOIN users assignee ON assignee.id = t.assigned_to_user_id
+       LEFT JOIN users updater ON updater.id = t.form_updated_by_user_id
+       ${whereSql}
+       ${orderSql}
+       LIMIT 20000`,
+      params,
+    );
+
+    const tickets = rows.map(mapTicket);
+    let columns: SpreadsheetColumn[] = [];
+    if (filters.batchId) {
+      const batch = await this.getBatchById(filters.batchId);
+      columns = batch?.columns ?? [];
+    } else if (tickets.length > 0) {
+      const firstBatch = await this.getBatchById(tickets[0]!.batchId);
+      columns = firstBatch?.columns ?? [];
+    }
+
+    return { tickets, columns };
+  }
+
+  async submitTicketForm(
+    ticketId: string,
+    payload: {
+      serviceType: CxServiceType;
+      callOutcome: CxCallOutcome;
+      conformityStatus: CxConformityStatus;
+      callStatus?: CxCallStatus;
+      discrepancyReason?: string | null;
+      agentNotes?: string | null;
+      callbackAt?: string | null;
+    },
+    actor: { userId: string; role: 'admin' | 'cso' | 'agent' },
+  ): Promise<CxTicketRecord> {
+    const existing = await this.getTicketById(ticketId);
+    if (!existing) {
+      throw new CxRepositoryError(404, 'TICKET_NOT_FOUND', 'Tiket CX tidak ditemukan.');
+    }
+    if (existing.isEliminated || existing.distributionStatus !== 'assigned') {
+      throw new CxRepositoryError(
+        400,
+        'TICKET_NOT_ASSIGNED',
+        'Tiket harus berstatus lolos eliminasi dan sudah terdistribusi sebelum pengisian form.',
+      );
+    }
+    if (actor.role !== 'admin' && existing.assignedToUserId !== actor.userId) {
+      throw new CxRepositoryError(
+        403,
+        'NOT_TICKET_OWNER',
+        'Hanya Agent CX pemilik tiket atau Admin yang dapat mengisi atau mengedit form tiket ini.',
+      );
+    }
+
+    let nextCallStatus: CxCallStatus = payload.callStatus ?? 'completed';
+    if (!payload.callStatus) {
+      if (payload.callOutcome === 'tersambung') {
+        nextCallStatus =
+          payload.conformityStatus === 'belum_terkonfirmasi' ? 'callback' : 'completed';
+      } else if (payload.callOutcome === 'minta_callback') {
+        nextCallStatus = 'callback';
+      } else {
+        nextCallStatus = 'callback';
+      }
+    }
+
+    const now = new Date().toISOString();
+    const submittedAt = existing.formSubmittedAt ?? now;
+    const discrepancyReason = payload.discrepancyReason?.trim() || null;
+    const agentNotes = payload.agentNotes?.trim() || null;
+    const callbackAt = payload.callbackAt?.trim() || null;
+
+    await this.pool.query(
+      `UPDATE cx_tickets
+       SET call_status = ?,
+           service_type = ?,
+           call_outcome = ?,
+           conformity_status = ?,
+           discrepancy_reason = ?,
+           agent_notes = ?,
+           callback_at = ?,
+           form_submitted_at = ?,
+           form_updated_at = ?,
+           form_updated_by_user_id = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      [
+        nextCallStatus,
+        payload.serviceType,
+        payload.callOutcome,
+        payload.conformityStatus,
+        discrepancyReason,
+        agentNotes,
+        callbackAt,
+        submittedAt,
+        now,
+        actor.userId,
+        now,
+        ticketId,
+      ],
+    );
+
+    const updated = await this.getTicketById(ticketId);
+    if (!updated) {
+      throw new Error('Tiket tidak ditemukan setelah menyimpan form.');
+    }
+    return updated;
+  }
+
+  async getDashboardSummary(filters?: {
+    batchId?: string;
+    dateFrom?: string;
+    dateTo?: string;
+  }): Promise<CxDashboardSummary> {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (filters?.batchId) {
+      clauses.push('batch_id = ?');
+      params.push(filters.batchId);
+    }
+    if (filters?.dateFrom) {
+      clauses.push('created_at >= ?');
+      params.push(filters.dateFrom);
+    }
+    if (filters?.dateTo) {
+      const endBound =
+        filters.dateTo.length === 10 ? `${filters.dateTo}T23:59:59.999Z` : filters.dateTo;
+      clauses.push('created_at <= ?');
+      params.push(endBound);
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+
+    const [aggRows] = await this.pool.query<Array<RowDataPacket & Record<string, unknown>>>(
+      `SELECT
+        COUNT(*) AS total_uploaded,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 THEN 1 ELSE 0 END), 0) AS total_eligible,
+        COALESCE(SUM(CASE WHEN is_eliminated = 1 THEN 1 ELSE 0 END), 0) AS total_eliminated,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND distribution_status = 'unassigned' THEN 1 ELSE 0 END), 0) AS total_unassigned,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND distribution_status = 'assigned' THEN 1 ELSE 0 END), 0) AS total_distributed,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND distribution_status = 'assigned' AND call_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_count,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND distribution_status = 'assigned' AND call_status = 'callback' THEN 1 ELSE 0 END), 0) AS callback_count,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND distribution_status = 'assigned' AND call_status = 'completed' THEN 1 ELSE 0 END), 0) AS completed_count,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND conformity_status = 'sesuai' THEN 1 ELSE 0 END), 0) AS sesuai_count,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND conformity_status = 'tidak_sesuai' THEN 1 ELSE 0 END), 0) AS tidak_sesuai_count,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND service_type = 'keluhan' THEN 1 ELSE 0 END), 0) AS keluhan_total,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND service_type = 'keluhan' AND call_status = 'completed' THEN 1 ELSE 0 END), 0) AS keluhan_completed,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND service_type = 'keluhan' AND conformity_status = 'sesuai' THEN 1 ELSE 0 END), 0) AS keluhan_sesuai,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND service_type = 'keluhan' AND conformity_status = 'tidak_sesuai' THEN 1 ELSE 0 END), 0) AS keluhan_tidak_sesuai,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND service_type = 'new_activation' THEN 1 ELSE 0 END), 0) AS na_total,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND service_type = 'new_activation' AND call_status = 'completed' THEN 1 ELSE 0 END), 0) AS na_completed,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND service_type = 'new_activation' AND conformity_status = 'sesuai' THEN 1 ELSE 0 END), 0) AS na_sesuai,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND service_type = 'new_activation' AND conformity_status = 'tidak_sesuai' THEN 1 ELSE 0 END), 0) AS na_tidak_sesuai
+       FROM cx_tickets
+       ${whereSql}`,
+      params,
+    );
+
+    const row = aggRows[0] ?? {};
+    const agents = await this.listAgentStatuses(filters);
+
+    return {
+      totalUploaded: Number(row.total_uploaded ?? 0),
+      totalEligible: Number(row.total_eligible ?? 0),
+      totalEliminated: Number(row.total_eliminated ?? 0),
+      totalUnassigned: Number(row.total_unassigned ?? 0),
+      totalDistributed: Number(row.total_distributed ?? 0),
+      pendingCount: Number(row.pending_count ?? 0),
+      callbackCount: Number(row.callback_count ?? 0),
+      completedCount: Number(row.completed_count ?? 0),
+      sesuaiCount: Number(row.sesuai_count ?? 0),
+      tidakSesuaiCount: Number(row.tidak_sesuai_count ?? 0),
+      keluhanStats: {
+        total: Number(row.keluhan_total ?? 0),
+        completed: Number(row.keluhan_completed ?? 0),
+        sesuai: Number(row.keluhan_sesuai ?? 0),
+        tidakSesuai: Number(row.keluhan_tidak_sesuai ?? 0),
+      },
+      newActivationStats: {
+        total: Number(row.na_total ?? 0),
+        completed: Number(row.na_completed ?? 0),
+        sesuai: Number(row.na_sesuai ?? 0),
+        tidakSesuai: Number(row.na_tidak_sesuai ?? 0),
+      },
+      agents,
+    };
+  }
+}

@@ -24,6 +24,7 @@ function createTestEnv() {
     tokenTtlHours: 12,
     seedAdminPassword: 'admin123',
     seedCsoPassword: 'cso123',
+    seedAgentPassword: 'agent123',
     syncCacheTtlMs: 10000,
     schedulerEnabled: false,
   };
@@ -36,7 +37,9 @@ function createTestEnv() {
       name: 'Admin',
       username: 'admin',
       role: 'admin',
+      subRole: null,
       isActive: true,
+      isOnDuty: false,
       createdAt: now,
       updatedAt: now,
     },
@@ -48,7 +51,9 @@ function createTestEnv() {
       name: 'Petugas CSO',
       username: 'cso',
       role: 'cso',
+      subRole: null,
       isActive: true,
+      isOnDuty: false,
       createdAt: now,
       updatedAt: now,
     },
@@ -68,13 +73,21 @@ function createTestEnv() {
     async listUsers() {
       return Array.from(users.values()).map((i) => i.user);
     },
-    async createUser(input: { name: string; username: string; password: string; role: 'admin' | 'cso' }) {
+    async createUser(input: {
+      name: string;
+      username: string;
+      password: string;
+      role: 'admin' | 'cso' | 'agent';
+      subRole?: string | null;
+    }) {
       const u: UserRecord = {
         id: `usr_${input.username}`,
         name: input.name,
         username: input.username,
         role: input.role,
+        subRole: input.subRole ?? null,
         isActive: true,
+        isOnDuty: false,
         createdAt: now,
         updatedAt: now,
       };
@@ -83,7 +96,13 @@ function createTestEnv() {
     },
     async updateUser(
       id: string,
-      updates: { name?: string; role?: 'admin' | 'cso'; isActive?: boolean; password?: string },
+      updates: {
+        name?: string;
+        role?: 'admin' | 'cso' | 'agent';
+        subRole?: string | null;
+        isActive?: boolean;
+        password?: string;
+      },
     ) {
       for (const [k, item] of users.entries()) {
         if (item.user.id === id) {
@@ -91,6 +110,7 @@ function createTestEnv() {
             ...item.user,
             name: updates.name ?? item.user.name,
             role: updates.role ?? item.user.role,
+            subRole: updates.subRole !== undefined ? updates.subRole : item.user.subRole,
             isActive: updates.isActive ?? item.user.isActive,
           };
           users.set(k, {
@@ -416,5 +436,83 @@ describe('Express API Auth, RBAC, and Spreadsheet Endpoints', () => {
       .set('Authorization', `Bearer ${adminToken}`);
     expect(mutasiNameData.status).toBe(200);
     expect(mutasiNameData.body.rows[0].cells.col_3).toBe('MUT-002');
+  });
+
+  it('supports agent role with subRole and enforces RBAC on admin endpoints', async () => {
+    const { app } = createTestEnv();
+
+    const adminLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'admin', password: 'admin123' });
+    expect(adminLogin.status).toBe(200);
+    const adminToken = adminLogin.body.token as string;
+
+    // Creating an agent without subRole defaults to Agent Customer Experience
+    const createDefaultAgent = await request(app)
+      .post('/api/users')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Sari CX',
+        username: 'agent_cx',
+        password: 'password123',
+        role: 'agent',
+      });
+    expect(createDefaultAgent.status).toBe(201);
+    expect(createDefaultAgent.body.user.role).toBe('agent');
+    expect(createDefaultAgent.body.user.subRole).toBe('Agent Customer Experience');
+
+    // Rejects overly long subRole
+    const invalidSubRole = await request(app)
+      .post('/api/users')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Invalid',
+        username: 'agent_invalid',
+        password: 'password123',
+        role: 'agent',
+        subRole: 'x'.repeat(121),
+      });
+    expect(invalidSubRole.status).toBe(400);
+
+    // Agent logs in and sees role + subRole in login & /me
+    const agentLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'agent_cx', password: 'password123' });
+    expect(agentLogin.status).toBe(200);
+    expect(agentLogin.body.user.role).toBe('agent');
+    expect(agentLogin.body.user.subRole).toBe('Agent Customer Experience');
+    const agentToken = agentLogin.body.token as string;
+
+    const agentMe = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${agentToken}`);
+    expect(agentMe.status).toBe(200);
+    expect(agentMe.body.user.role).toBe('agent');
+    expect(agentMe.body.user.subRole).toBe('Agent Customer Experience');
+
+    // Agent cannot access admin endpoints
+    const agentUsers = await request(app)
+      .get('/api/users')
+      .set('Authorization', `Bearer ${agentToken}`);
+    expect(agentUsers.status).toBe(403);
+
+    const agentPostSheet = await request(app)
+      .post('/api/spreadsheets')
+      .set('Authorization', `Bearer ${agentToken}`)
+      .send({ url: 'https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit#gid=0' });
+    expect(agentPostSheet.status).toBe(403);
+
+    const agentLogs = await request(app)
+      .get('/api/sync-logs')
+      .set('Authorization', `Bearer ${agentToken}`);
+    expect(agentLogs.status).toBe(403);
+
+    // Admin cannot demote self to agent
+    const selfDemote = await request(app)
+      .patch('/api/users/usr_admin')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ role: 'agent' });
+    expect(selfDemote.status).toBe(400);
+    expect(selfDemote.body.error.code).toBe('SELF_LOCKOUT');
   });
 });

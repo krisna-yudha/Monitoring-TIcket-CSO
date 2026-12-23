@@ -1,6 +1,7 @@
 import { createApp } from './app.js';
 import { loadServerConfig } from './config/env.js';
 import { createDatabaseHandle } from './db/database.js';
+import { CxRepository } from './repositories/cxRepository.js';
 import { SpreadsheetRepository } from './repositories/spreadsheetRepository.js';
 import { UserRepository } from './repositories/userRepository.js';
 import { WorksheetCacheService } from './services/cacheService.js';
@@ -14,6 +15,7 @@ async function bootstrap() {
 
   const userRepo = new UserRepository(db.pool);
   const spreadsheetRepo = new SpreadsheetRepository(db.pool);
+  const cxRepo = new CxRepository(db.pool);
   const cache = new WorksheetCacheService(config.syncCacheTtlMs);
   const syncService = new SpreadsheetSyncService(spreadsheetRepo, cache);
 
@@ -25,6 +27,7 @@ async function bootstrap() {
     config,
     userRepo,
     spreadsheetRepo,
+    cxRepo,
     syncService,
     cache,
   });

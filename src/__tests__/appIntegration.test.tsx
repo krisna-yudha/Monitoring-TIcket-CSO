@@ -2,9 +2,13 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from '../App';
+import { AuthProvider } from '../context/AuthContext';
 import { SpreadsheetProvider } from '../context/SpreadsheetContext';
 import { ToastProvider } from '../context/ToastContext';
+import { UsersPage } from '../pages/UsersPage';
+import { apiClient } from '../services/api/apiClient';
 import { SpreadsheetClientError, type SpreadsheetDataSource } from '../services/spreadsheet';
+import type { AuthUser } from '../types/spreadsheet';
 
 function createMockDataSource() {
   let syncCount = 0;
@@ -406,6 +410,212 @@ describe('Application Integration Flows', () => {
     await waitFor(() => {
       expect(screen.getAllByText('Alexandra').length).toBeGreaterThan(0);
       expect(screen.getAllByText('JakartaAgent').length).toBeGreaterThan(0);
+    });
+  });
+
+  it('routes agent role to CX workspace dashboard and blocks admin/CSO routes', async () => {
+    const mock = createMockDataSource();
+    const agentUser: AuthUser = {
+      id: 'usr_agent_1',
+      name: 'Budi CX',
+      username: 'agent_cx',
+      role: 'agent',
+      subRole: 'Agent Customer Experience',
+      isActive: true,
+      isOnDuty: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [] });
+    vi.spyOn(apiClient, 'cxGetDashboard').mockResolvedValue({
+      summary: {
+        totalUploaded: 0,
+        totalEligible: 0,
+        totalEliminated: 0,
+        totalUnassigned: 0,
+        totalDistributed: 0,
+        pendingCount: 0,
+        callbackCount: 0,
+        completedCount: 0,
+        sesuaiCount: 0,
+        tidakSesuaiCount: 0,
+        keluhanStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
+        newActivationStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
+        agents: [],
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <ToastProvider>
+          <AuthProvider initialUser={agentUser}>
+            <SpreadsheetProvider dataSource={mock.dataSource}>
+              <AppRoutes />
+            </SpreadsheetProvider>
+          </AuthProvider>
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: 'Dashboard CX', level: 1 }),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /Off-Duty/i })).toBeInTheDocument();
+    expect(screen.getAllByText('Budi CX').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('link', { name: /Panel Admin/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/TIKET ESKALASI/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Keluar/i })).toBeInTheDocument();
+  });
+
+  it('allows admin to create an Agent Customer Experience account in UsersPage and preview /agent', async () => {
+    const mock = createMockDataSource();
+    const adminUser: AuthUser = {
+      id: 'usr_admin_1',
+      name: 'Administrator',
+      username: 'admin',
+      role: 'admin',
+      subRole: null,
+      isActive: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const listSpy = vi.spyOn(apiClient, 'listUsers').mockResolvedValue({ users: [adminUser] });
+    const createSpy = vi.spyOn(apiClient, 'createUser').mockResolvedValue({
+      user: {
+        id: 'usr_agent_cx',
+        name: 'Sari CX',
+        username: 'sari_cx',
+        role: 'agent',
+        subRole: 'Agent Customer Experience',
+        isActive: true,
+        isOnDuty: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    const updateSpy = vi.spyOn(apiClient, 'updateUser').mockResolvedValue({
+      user: {
+        id: 'usr_agent_cx',
+        name: 'Sari CX Updated',
+        username: 'sari_cx',
+        role: 'agent',
+        subRole: 'Agent Customer Experience',
+        isActive: true,
+        isOnDuty: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/users']}>
+        <ToastProvider>
+          <AuthProvider initialUser={adminUser}>
+            <UsersPage />
+          </AuthProvider>
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Open Create User modal
+    fireEvent.click(screen.getByRole('button', { name: /Tambah Akun/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/^Role$/i), { target: { value: 'agent' } });
+    fireEvent.change(screen.getByLabelText(/Nama Lengkap/i), { target: { value: 'Sari CX' } });
+    fireEvent.change(screen.getByLabelText(/Username/i), { target: { value: 'sari_cx' } });
+    fireEvent.change(screen.getByLabelText(/^Password/i), { target: { value: 'secret123' } });
+
+    // Password toggle works
+    const pwInput = screen.getByLabelText(/^Password/i) as HTMLInputElement;
+    expect(pwInput.type).toBe('password');
+    fireEvent.click(screen.getByRole('button', { name: /Tampilkan password/i }));
+    expect(pwInput.type).toBe('text');
+
+    const subRoleInput = screen.getByLabelText(/Sub Role \/ Keterangan/i) as HTMLInputElement;
+    expect(subRoleInput.value).toBe('Agent Customer Experience');
+
+    fireEvent.click(screen.getByRole('button', { name: /Simpan Akun/i }));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith({
+        name: 'Sari CX',
+        username: 'sari_cx',
+        password: 'secret123',
+        role: 'agent',
+        subRole: 'Agent Customer Experience',
+      });
+      expect(screen.getAllByText('Sari CX').length).toBeGreaterThan(0);
+      expect(screen.getAllByText('Agent Customer Experience').length).toBeGreaterThan(0);
+    });
+
+    // Filter by Agent tab and edit the created user
+    fireEvent.click(screen.getByRole('button', { name: /^Agent \(1\)$/i }));
+    expect(screen.queryByText('Administrator')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Sari CX').length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getAllByRole('button', { name: /^Edit$/i })[0]);
+    await waitFor(() => {
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Nama Lengkap/i), {
+      target: { value: 'Sari CX Updated' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Simpan Perubahan/i }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith('usr_agent_cx', {
+        name: 'Sari CX Updated',
+        role: 'agent',
+        subRole: 'Agent Customer Experience',
+      });
+      expect(screen.getAllByText('Sari CX Updated').length).toBeGreaterThan(0);
+    });
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [] });
+    vi.spyOn(apiClient, 'cxGetDashboard').mockResolvedValue({
+      summary: {
+        totalUploaded: 0,
+        totalEligible: 0,
+        totalEliminated: 0,
+        totalUnassigned: 0,
+        totalDistributed: 0,
+        pendingCount: 0,
+        callbackCount: 0,
+        completedCount: 0,
+        sesuaiCount: 0,
+        tidakSesuaiCount: 0,
+        keluhanStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
+        newActivationStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
+        agents: [],
+      },
+    });
+
+    // Admin can also preview /agent dashboard with Panel Admin back link
+    render(
+      <MemoryRouter initialEntries={['/agent']}>
+        <ToastProvider>
+          <AuthProvider initialUser={adminUser}>
+            <SpreadsheetProvider dataSource={mock.dataSource}>
+              <AppRoutes />
+            </SpreadsheetProvider>
+          </AuthProvider>
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: /Panel Admin/i })).toBeInTheDocument();
     });
   });
 });
