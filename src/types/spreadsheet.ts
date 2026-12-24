@@ -214,7 +214,7 @@ export interface CxBatchRecord {
 
 export type CxDistributionStatus = 'unassigned' | 'assigned';
 export type CxDistributionMode = 'round_robin' | 'global_quota' | 'per_agent_quota';
-export type CxCallStatus = 'pending' | 'callback' | 'completed';
+export type CxCallStatus = 'pending' | 'callback' | 'completed' | 'disconnected';
 export type CxServiceType = 'keluhan' | 'new_activation';
 export type CxCallOutcome =
   | 'tersambung'
@@ -243,6 +243,14 @@ export interface CxGangguanFormAnswers {
   bersediaDihubungiLain?: 'Ya' | 'Tidak';
   waktuDihubungi?: string;
   adaPetugasDatang?: 'Ada petugas yang datang' | 'Tidak ada petugas yang datang';
+  petugasMenghubungiSebelumDatang?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  petugasSesuaiJadwal?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  petugasCepatDatang?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  lamaPetugasDatang?: '1 hari' | '2 hari' | '3 hari' | '>= 4 hari' | 'Tidak terjawab';
+  petugasPakaiSeragamApd?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  petugasRamahSopan?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  petugasSelesaikanKendala?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  petugasMintaBiayaTip?: 'Ya' | 'Tidak' | 'Tidak terjawab';
   pilihanKontak?: 'Contact Center' | 'Sales ICONNET' | 'Petugas Gangguan';
   kanalCc?:
     | 'Telepon'
@@ -328,6 +336,7 @@ export interface CxAgentStatus {
   pendingCount: number;
   callbackCount: number;
   completedCount: number;
+  disconnectedCount: number;
   sesuaiCount: number;
   tidakSesuaiCount: number;
   totalAssignedCount: number;
@@ -342,6 +351,7 @@ export interface CxDashboardSummary {
   pendingCount: number;
   callbackCount: number;
   completedCount: number;
+  disconnectedCount: number;
   sesuaiCount: number;
   tidakSesuaiCount: number;
   keluhanStats: {

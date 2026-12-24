@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type SubmitEvent } from 'react';
-import { PhoneCall, PhoneOff, Save, X } from 'lucide-react';
+import { PhoneCall, PhoneOff, Save } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
 import { apiClient, ApiClientError } from '../../services/api/apiClient';
 import type {
@@ -152,7 +152,7 @@ export function CxCallFormModal({
       setCallStatus(
         ticket.formSubmittedAt && ticket.callOutcome !== 'tersambung'
           ? ticket.callStatus
-          : 'callback',
+          : 'disconnected',
       );
     }
 
@@ -177,7 +177,7 @@ export function CxCallFormModal({
     } else {
       setCallOutcome((prev) => (prev === 'tersambung' ? 'tidak_diangkat' : prev));
       setConformityStatus('belum_terkonfirmasi');
-      setCallStatus('callback');
+      setCallStatus('disconnected');
     }
   };
 
@@ -242,64 +242,50 @@ export function CxCallFormModal({
         }`}
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-border bg-slate-50 px-5 py-3.5">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded bg-primary/10 px-2 py-0.5 font-mono text-xs font-bold text-blue-700">
-                {sourceInfo.identifier}
-              </span>
-              <span className="rounded border border-border bg-white px-2 py-0.5 text-[11px] font-medium text-text-secondary">
-                {sourceInfo.idLabel}
-              </span>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                  CX_CALL_STATUS_META[ticket.callStatus].badgeClass
-                }`}
-              >
-                {CX_CALL_STATUS_META[ticket.callStatus].label}
-              </span>
-            </div>
-            <h2
-              id="cx-call-form-title"
-              className="mt-1 truncate text-base font-bold text-text-primary"
+        <div className="border-b border-border bg-slate-50 px-5 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded bg-primary/10 px-2 py-0.5 font-mono text-xs font-bold text-blue-700">
+              {sourceInfo.identifier}
+            </span>
+            <span className="rounded border border-border bg-white px-2 py-0.5 text-[11px] font-medium text-text-secondary">
+              {sourceInfo.idLabel}
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                CX_CALL_STATUS_META[ticket.callStatus].badgeClass
+              }`}
             >
-              Form Konfirmasi CX — {safeCustomerName || sourceInfo.identifier}
-            </h2>
-            <p className="text-xs text-text-secondary">
-              Batch: {ticket.batchName ?? ticket.batchId}
-              {ticket.assignedToName ? ` • Agent: ${ticket.assignedToName}` : ''}
-            </p>
+              {CX_CALL_STATUS_META[ticket.callStatus].label}
+            </span>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Tutup modal form"
-            className="rounded-lg p-1.5 text-text-secondary hover:bg-slate-200 hover:text-text-primary"
+          <h2
+            id="cx-call-form-title"
+            className="mt-1.5 truncate text-base font-bold text-text-primary"
           >
-            <X className="h-4.5 w-4.5" aria-hidden="true" />
-          </button>
+            Form Konfirmasi CX — {safeCustomerName || sourceInfo.identifier}
+          </h2>
         </div>
 
         {/* Focused Confirmation Form Body (separated from Ticket Detail) */}
         {serviceType === 'keluhan' ? (
           <div className="flex flex-1 flex-col overflow-hidden">
             {!initialConnectionBranch ? (
-              <div className="space-y-3 border-b border-border bg-slate-50/70 px-5 py-3">
-                <div>
-                  <p className="mb-1.5 text-xs font-semibold text-slate-600">
+              <div className="grid grid-cols-1 gap-2.5 border-b border-border bg-slate-50/70 px-5 py-2.5 sm:grid-cols-12 sm:items-end">
+                <div className="sm:col-span-7">
+                  <p className="mb-1 text-[11px] font-semibold text-slate-600">
                     Status Sambungan Panggilan *
                   </p>
                   <div
                     role="group"
                     aria-label="Status sambungan panggilan"
-                    className="grid grid-cols-2 gap-2"
+                    className="grid grid-cols-2 gap-1.5"
                   >
                     <button
                       type="button"
                       disabled={!canEdit}
                       aria-pressed={connectionBranch === 'connected'}
                       onClick={() => handleBranchSwitch('connected')}
-                      className={`flex min-h-9.5 items-center justify-center gap-2 rounded-lg border px-3 text-xs font-semibold transition-colors disabled:opacity-60 ${
+                      className={`flex min-h-8.5 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
                         connectionBranch === 'connected'
                           ? 'border-primary bg-primary text-white shadow-xs'
                           : 'border-border bg-white text-slate-700 hover:bg-slate-50'
@@ -313,7 +299,7 @@ export function CxCallFormModal({
                       disabled={!canEdit}
                       aria-pressed={connectionBranch === 'disconnected'}
                       onClick={() => handleBranchSwitch('disconnected')}
-                      className={`flex min-h-9.5 items-center justify-center gap-2 rounded-lg border px-3 text-xs font-semibold transition-colors disabled:opacity-60 ${
+                      className={`flex min-h-8.5 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
                         connectionBranch === 'disconnected'
                           ? 'border-amber-500 bg-amber-500 text-white shadow-xs'
                           : 'border-border bg-white text-slate-700 hover:bg-amber-50'
@@ -324,10 +310,10 @@ export function CxCallFormModal({
                     </button>
                   </div>
                 </div>
-                <div>
+                <div className="sm:col-span-5">
                   <label
                     htmlFor={serviceTypeId}
-                    className="mb-1 block text-xs font-medium text-slate-600"
+                    className="mb-1 block text-[11px] font-medium text-slate-600"
                   >
                     Kategori Layanan *
                   </label>
@@ -336,7 +322,7 @@ export function CxCallFormModal({
                     disabled={!canEdit}
                     value={serviceType}
                     onChange={(e) => setServiceType(e.target.value as CxServiceType)}
-                    className="min-h-9.5 w-full rounded-lg border border-border bg-white px-3 py-1.5 text-sm text-text-primary focus:border-primary focus:outline-hidden disabled:bg-slate-100"
+                    className="h-8.5 w-full rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-primary focus:border-primary focus:outline-hidden disabled:bg-slate-100"
                   >
                     {Object.entries(CX_SERVICE_TYPE_LABELS).map(([val, label]) => (
                       <option key={val} value={val}>
@@ -602,6 +588,9 @@ export function CxCallFormModal({
                         onChange={(e) => setCallStatus(e.target.value as CxCallStatus)}
                         className="min-h-10 w-full rounded-lg border border-border bg-white px-3 py-2 text-sm text-text-primary focus:border-primary focus:outline-hidden disabled:bg-slate-100"
                       >
+                        <option value="disconnected">
+                          Tidak Terhubung (Pindah ke Rekap Tidak Terhubung)
+                        </option>
                         <option value="callback">Callback / Hubungi Ulang</option>
                         <option value="completed">Selesai (Sudah Ditindaklanjuti)</option>
                       </select>

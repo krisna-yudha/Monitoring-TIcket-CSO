@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
   ChevronLeft,
@@ -33,7 +33,9 @@ import {
   CX_CALL_STATUS_META,
   CX_CONFORMITY_META,
   CX_SERVICE_TYPE_LABELS,
+  buildCxBatchLabelMap,
   downloadBlobFile,
+  formatCxUploadDateLabel,
   formatSafeCustomerName,
 } from '../../utils/cxLabels';
 import { formatDateTime, formatNumber } from '../../utils/formatters';
@@ -128,6 +130,7 @@ export function CxResultsPage() {
   const columnsByBatch = new Map<string, SpreadsheetColumn[]>(
     batches.map((b) => [b.id, b.columns]),
   );
+  const batchLabelMap = useMemo(() => buildCxBatchLabelMap(batches), [batches]);
 
   const hasActiveFilters = Boolean(
     batchId || agentFilterId || serviceType || conformityStatus || callStatus || dateFrom || dateTo || search,
@@ -203,10 +206,10 @@ export function CxResultsPage() {
             }}
             className="h-9 rounded-lg border border-border bg-white px-2.5 text-xs"
           >
-            <option value="">Semua Batch</option>
+            <option value="">Semua Tanggal</option>
             {batches.map((b) => (
               <option key={b.id} value={b.id}>
-                {b.batchName}
+                {batchLabelMap.get(b.id) ?? formatCxUploadDateLabel(b.createdAt)}
               </option>
             ))}
           </select>
@@ -269,37 +272,41 @@ export function CxResultsPage() {
             <option value="">Semua Status</option>
             <option value="completed">Selesai</option>
             <option value="callback">Callback</option>
+            <option value="disconnected">Tidak Terhubung</option>
           </select>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
           <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-[11px] font-medium text-text-secondary">Tanggal:</span>
             <input
               type="date"
               aria-label="Tanggal mulai"
+              title="Tanggal mulai"
               value={dateFrom}
               onChange={(e) => {
                 setDateFrom(e.target.value);
                 setPage(1);
               }}
-              className="h-8 rounded-lg border border-border bg-white px-2 text-xs"
+              className="h-8.5 rounded-lg border border-border bg-white px-2 text-xs"
             />
-            <span className="text-text-secondary">–</span>
+            <span className="text-text-secondary">s.d.</span>
             <input
               type="date"
               aria-label="Tanggal akhir"
+              title="Tanggal akhir"
               value={dateTo}
               onChange={(e) => {
                 setDateTo(e.target.value);
                 setPage(1);
               }}
-              className="h-8 rounded-lg border border-border bg-white px-2 text-xs"
+              className="h-8.5 rounded-lg border border-border bg-white px-2 text-xs"
             />
             {hasActiveFilters ? (
               <button
                 type="button"
                 onClick={handleResetFilters}
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-secondary hover:bg-slate-50 hover:text-text-primary"
+                className="inline-flex h-8.5 items-center gap-1 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-secondary hover:bg-slate-50 hover:text-text-primary"
               >
                 <FilterX className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Reset</span>
@@ -393,7 +400,9 @@ export function CxResultsPage() {
                         {ans?.sbu ? (
                           <p className="text-[11px] font-medium text-slate-600">{ans.sbu}</p>
                         ) : null}
-                        <p className="text-[11px] text-text-secondary">{t.batchName || ''}</p>
+                        <p className="text-[11px] text-text-secondary">
+                          {batchLabelMap.get(t.batchId) || formatCxUploadDateLabel(t.createdAt)}
+                        </p>
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
                         {t.serviceType ? (
@@ -460,6 +469,11 @@ export function CxResultsPage() {
                             {t.agentNotes}
                           </p>
                         ) : null}
+                        {t.callStatus === 'callback' && t.callbackAt ? (
+                          <p className="text-[11px] font-medium text-amber-700">
+                            Jadwal: {formatDateTime(t.callbackAt)}
+                          </p>
+                        ) : null}
                         {ans?.waktuDihubungi ? (
                           <p className="text-[11px] text-amber-700">
                             Hubungi lagi: {ans.waktuDihubungi}
@@ -475,7 +489,12 @@ export function CxResultsPage() {
                             {ans.tindakLanjutNs.join('; ')}
                           </p>
                         ) : null}
-                        {!t.discrepancyReason && !t.agentNotes && !ans?.tindakLanjutNs?.length ? (
+                        {!t.discrepancyReason &&
+                        !t.agentNotes &&
+                        !(t.callStatus === 'callback' && t.callbackAt) &&
+                        !ans?.waktuDihubungi &&
+                        !ans?.kontakAlternatif &&
+                        !ans?.tindakLanjutNs?.length ? (
                           <span className="text-slate-300">—</span>
                         ) : null}
                       </td>
@@ -494,7 +513,8 @@ export function CxResultsPage() {
                                 setDetailTicket(t);
                               }
                             }}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-primary hover:bg-slate-50"
+                            title={editable ? 'Edit hasil form' : 'Lihat detail & hasil survei'}
+                            className="inline-flex h-8 min-w-18 items-center justify-center gap-1 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-primary hover:bg-slate-50"
                           >
                             {editable ? (
                               <>
@@ -516,9 +536,9 @@ export function CxResultsPage() {
                             }}
                             title="Reassign ke Agent CX lain"
                             aria-label="Reassign tiket"
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-white px-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-white text-xs font-medium text-slate-600 hover:bg-slate-50"
                           >
-                            <ArrowRightLeft className="h-3 w-3" aria-hidden="true" />
+                            <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
                         </div>
                       </td>

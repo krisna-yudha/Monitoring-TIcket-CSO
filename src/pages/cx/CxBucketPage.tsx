@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react';
 import {
   Check,
   ChevronLeft,
   ChevronRight,
   Copy,
+  FilterX,
   Inbox,
   PhoneCall,
   PhoneOff,
@@ -25,15 +26,18 @@ import {
   CX_CALL_OUTCOME_LABELS,
   CX_CALL_STATUS_META,
   CX_CONFORMITY_META,
+  buildCxBatchLabelMap,
   classifyCxTicketSource,
   extractBucketTicketSnippet,
+  formatCxUploadDateLabel,
 } from '../../utils/cxLabels';
-import { formatNumber } from '../../utils/formatters';
+import { formatDateTime, formatNumber } from '../../utils/formatters';
 
 const STATUS_DOT_CLASS: Record<CxCallStatus, string> = {
   pending: 'bg-slate-400',
   callback: 'bg-amber-500',
   completed: 'bg-emerald-500',
+  disconnected: 'bg-rose-500',
 };
 
 export function CxBucketPage() {
@@ -49,6 +53,12 @@ export function CxBucketPage() {
   const [tickets, setTickets] = useState<CxTicketRecord[]>([]);
   const [totalItems, setTotalItems] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
+  const [statusCounts, setStatusCounts] = useState<{
+    pending: number;
+    callback: number;
+    completed: number;
+    disconnected: number;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [copiedTicketId, setCopiedTicketId] = useState<string | null>(null);
 
@@ -83,6 +93,7 @@ export function CxBucketPage() {
       setTickets(res.items);
       setTotalItems(res.totalItems);
       setTotalPages(res.totalPages);
+      setStatusCounts(res.statusCounts ?? null);
     } catch (err) {
       const msg = err instanceof ApiClientError ? err.message : 'Gagal memuat bucket tiket.';
       showToast({ title: 'Error', description: msg, tone: 'error' });
@@ -102,6 +113,7 @@ export function CxBucketPage() {
   const columnsByBatch = new Map<string, SpreadsheetColumn[]>(
     batches.map((b) => [b.id, b.columns]),
   );
+  const batchLabelMap = useMemo(() => buildCxBatchLabelMap(batches), [batches]);
 
   const openConfirmationModal = (
     ticket: CxTicketRecord,
@@ -129,38 +141,115 @@ export function CxBucketPage() {
     }
   };
 
+  const hasActiveFilters = Boolean(selectedBatchId || categoryFilter || search.trim());
+
+  const handleResetFilters = () => {
+    setSelectedBatchId('');
+    setCategoryFilter('');
+    setSearch('');
+    setPage(1);
+  };
+
+  const getTabCount = (tabId: 'all' | CxCallStatus): number | null => {
+    if (!statusCounts) return null;
+    if (tabId === 'all') {
+      return statusCounts.pending + statusCounts.callback + statusCounts.completed;
+    }
+    return statusCounts[tabId];
+  };
+
+  const emptyStateMeta = (() => {
+    if (hasActiveFilters) {
+      return {
+        title: 'Tidak ada tiket sesuai filter',
+        description: 'Ubah kata kunci pencarian, kategori, atau reset filter untuk melihat antrean.',
+      };
+    }
+    switch (statusFilter) {
+      case 'disconnected':
+        return {
+          title: 'Rekap Tidak Terhubung kosong',
+          description: 'Belum ada tiket yang dipindahkan ke rekap Tidak Terhubung.',
+        };
+      case 'callback':
+        return {
+          title: 'Belum ada tiket Callback',
+          description: 'Tiket yang dijadwalkan untuk dihubungi ulang akan muncul di sini.',
+        };
+      case 'completed':
+        return {
+          title: 'Belum ada tiket Selesai',
+          description: 'Tiket yang sudah selesai dikonfirmasi akan tercatat di tab ini.',
+        };
+      case 'pending':
+        return {
+          title: 'Semua tiket sudah dihubungi',
+          description: 'Tidak ada lagi antrean Belum Dihubungi saat ini.',
+        };
+      default:
+        return {
+          title: 'Bucket kosong',
+          description: 'Belum ada tiket yang dibagikan ke bucket Anda.',
+        };
+    }
+  })();
+
   return (
     <div className="space-y-4">
       {/* Compact Refined Toolbar */}
-      <section className="flex flex-col gap-2.5 rounded-xl border border-border bg-white p-3.5 shadow-xs lg:flex-row lg:items-center lg:justify-between">
-        <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border bg-slate-50/80 p-1">
+      <section className="flex flex-col gap-2.5 rounded-xl border border-border bg-white p-3.5 shadow-xs 2xl:flex-row 2xl:items-center 2xl:justify-between">
+        <div
+          role="tablist"
+          aria-label="Rekap status bucket"
+          className="inline-flex flex-wrap items-center gap-1 self-start rounded-lg border border-border bg-slate-50/80 p-1 2xl:shrink-0"
+        >
           {(
             [
               { id: 'all', label: 'Semua' },
               { id: 'pending', label: 'Belum Dihubungi' },
               { id: 'callback', label: 'Callback' },
               { id: 'completed', label: 'Selesai' },
+              { id: 'disconnected', label: 'Tidak Terhubung' },
             ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => {
-                setStatusFilter(tab.id);
-                setPage(1);
-              }}
-              className={`rounded-md px-3 py-1 text-xs font-semibold transition-all ${
-                statusFilter === tab.id
+          ).map((tab) => {
+            const tabCount = getTabCount(tab.id);
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-label={tab.label}
+                aria-selected={statusFilter === tab.id}
+                onClick={() => {
+                  setStatusFilter(tab.id);
+                  setPage(1);
+                }}
+                className={`inline-flex items-center whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition-all focus-visible:outline-2 focus-visible:outline-primary ${statusFilter === tab.id
                   ? 'bg-white text-text-primary shadow-xs ring-1 ring-slate-200/70'
                   : 'text-text-secondary hover:text-text-primary'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+                  }`}
+              >
+                <span>{tab.label}</span>
+                {tabCount !== null ? (
+                  <span
+                    aria-hidden="true"
+                    className={`ml-1.5 inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums ${
+                      statusFilter === tab.id
+                        ? 'bg-primary/10 text-primary'
+                        : tab.id === 'disconnected' && tabCount > 0
+                          ? 'bg-rose-100 text-rose-700'
+                          : 'bg-slate-200/70 text-slate-600'
+                    }`}
+                  >
+                    {formatNumber(tabCount)}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
           <select
             aria-label="Filter batch bucket"
             value={selectedBatchId}
@@ -168,12 +257,12 @@ export function CxBucketPage() {
               setSelectedBatchId(e.target.value);
               setPage(1);
             }}
-            className="h-9 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-primary transition-colors focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/15"
+            className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-primary transition-colors focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/15 sm:flex-initial sm:max-w-44"
           >
-            <option value="">Semua Batch</option>
+            <option value="">Semua Tanggal</option>
             {batches.map((b) => (
               <option key={b.id} value={b.id}>
-                {b.batchName}
+                {batchLabelMap.get(b.id) ?? formatCxUploadDateLabel(b.createdAt)}
               </option>
             ))}
           </select>
@@ -185,14 +274,14 @@ export function CxBucketPage() {
               setCategoryFilter(e.target.value as '' | 'gangguan' | 'aktivasi');
               setPage(1);
             }}
-            className="h-9 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-primary transition-colors focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/15"
+            className="h-9 shrink-0 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-primary transition-colors focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/15"
           >
             <option value="">Semua Kategori</option>
             <option value="gangguan">Gangguan</option>
             <option value="aktivasi">Aktivasi</option>
           </select>
 
-          <div className="relative w-full sm:w-56">
+          <div className="relative min-w-44 flex-1 2xl:w-52 2xl:flex-initial">
             <Search
               className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-text-secondary"
               aria-hidden="true"
@@ -209,11 +298,22 @@ export function CxBucketPage() {
             />
           </div>
 
+          {hasActiveFilters ? (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-secondary transition-colors hover:bg-slate-50 hover:text-text-primary"
+            >
+              <FilterX className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Reset</span>
+            </button>
+          ) : null}
+
           <button
             type="button"
             onClick={() => void loadBucket()}
             disabled={loading}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-60"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3 text-xs font-medium text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-60"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>Refresh</span>
@@ -228,8 +328,31 @@ export function CxBucketPage() {
       ) : tickets.length === 0 ? (
         <EmptyState
           icon={Inbox}
-          title="Bucket kosong"
-          description="Belum ada tiket di antrean ini."
+          title={emptyStateMeta.title}
+          description={emptyStateMeta.description}
+          action={
+            hasActiveFilters ? (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-white px-3.5 text-xs font-semibold text-text-primary hover:bg-slate-50"
+              >
+                <FilterX className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Reset Filter</span>
+              </button>
+            ) : statusFilter !== 'all' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('all');
+                  setPage(1);
+                }}
+                className="inline-flex min-h-9 items-center rounded-lg border border-border bg-white px-3.5 text-xs font-semibold text-text-primary hover:bg-slate-50"
+              >
+                <span>Lihat Antrean Semua</span>
+              </button>
+            ) : undefined
+          }
         />
       ) : (
         <section className="overflow-hidden rounded-xl border border-border bg-white shadow-xs">
@@ -250,11 +373,10 @@ export function CxBucketPage() {
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-mono text-[11px] text-slate-400">#{rowOrder}</span>
                         <span
-                          className={`rounded-md px-2 py-0.5 text-[10px] font-medium ${
-                            sourceInfo.kind === 'new_activation'
-                              ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-100'
-                              : 'bg-sky-50 text-sky-700 ring-1 ring-sky-100'
-                          }`}
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-medium ${sourceInfo.kind === 'new_activation'
+                            ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-100'
+                            : 'bg-sky-50 text-sky-700 ring-1 ring-sky-100'
+                            }`}
                         >
                           {sourceInfo.idLabel}
                         </span>
@@ -291,11 +413,27 @@ export function CxBucketPage() {
                           {[snippet.areaLabel, snippet.dateLabel].filter(Boolean).join(' • ')}
                         </p>
                       ) : null}
+                      {t.formSubmittedAt && t.callOutcome ? (
+                        <p className="text-[11px] text-text-secondary">
+                          {CX_CALL_OUTCOME_LABELS[t.callOutcome]}
+                          {t.conformityStatus && t.conformityStatus !== 'belum_terkonfirmasi'
+                            ? ` • ${CX_CONFORMITY_META[t.conformityStatus].label}`
+                            : ''}
+                        </p>
+                      ) : null}
+                      {t.callStatus === 'callback' &&
+                      (t.callbackAt || t.formAnswers?.waktuDihubungi) ? (
+                        <p className="text-[11px] font-medium text-amber-700">
+                          Jadwal:{' '}
+                          {t.callbackAt
+                            ? formatDateTime(t.callbackAt)
+                            : t.formAnswers?.waktuDihubungi}
+                        </p>
+                      ) : null}
                     </div>
                     <span
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                        CX_CALL_STATUS_META[t.callStatus].badgeClass
-                      }`}
+                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${CX_CALL_STATUS_META[t.callStatus].badgeClass
+                        }`}
                     >
                       <span
                         className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT_CLASS[t.callStatus]}`}
@@ -309,11 +447,10 @@ export function CxBucketPage() {
                     <button
                       type="button"
                       onClick={() => openConfirmationModal(t, 'connected')}
-                      className={`inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors ${
-                        savedConnected
-                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                          : 'border-primary/25 bg-primary/8 text-blue-700 hover:border-primary hover:bg-primary hover:text-white'
-                      }`}
+                      className={`inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors ${savedConnected
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                        : 'border-primary/25 bg-primary/8 text-blue-700 hover:border-primary hover:bg-primary hover:text-white'
+                        }`}
                     >
                       <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Call Terhubung</span>
@@ -321,11 +458,10 @@ export function CxBucketPage() {
                     <button
                       type="button"
                       onClick={() => openConfirmationModal(t, 'disconnected')}
-                      className={`inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors ${
-                        savedDisconnected
-                          ? 'border-amber-300 bg-amber-50 text-amber-900'
-                          : 'border-border bg-white text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800'
-                      }`}
+                      className={`inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors ${savedDisconnected
+                        ? 'border-amber-300 bg-amber-50 text-amber-900'
+                        : 'border-border bg-white text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800'
+                        }`}
                     >
                       <PhoneOff className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Tidak Terhubung</span>
@@ -341,11 +477,11 @@ export function CxBucketPage() {
             <table className="w-full border-collapse text-left text-xs">
               <thead className="border-b border-border bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                 <tr>
-                  <th className="py-2.5 pr-3 pl-4 w-12">#</th>
-                  <th className="px-3 py-2.5">Nomor Tiket / ID Permohonan</th>
-                  <th className="px-3 py-2.5">Area &amp; Tanggal</th>
-                  <th className="px-3 py-2.5 whitespace-nowrap">Status</th>
-                  <th className="py-2.5 pr-4 pl-3 text-right whitespace-nowrap">Pilihan Call &amp; Form</th>
+                  <th className="w-11 py-2.5 pr-2 pl-4">#</th>
+                  <th className="min-w-72 px-3 py-2.5">Nomor Tiket / ID Permohonan</th>
+                  <th className="min-w-52 px-3 py-2.5">Area &amp; Tanggal</th>
+                  <th className="w-36 px-3 py-2.5 whitespace-nowrap">Status</th>
+                  <th className="w-68 py-2.5 pr-4 pl-3 text-right whitespace-nowrap">Pilihan Call &amp; Form</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -366,13 +502,14 @@ export function CxBucketPage() {
                     <tr
                       key={t.id}
                       onClick={() => setDetailTicket(t)}
+                      title="Klik baris atau nomor tiket untuk lihat Detail & Nomor Telepon"
                       className="group cursor-pointer transition-colors hover:bg-slate-50/80"
                     >
-                      <td className="py-3 pr-3 pl-4 align-top font-mono text-[11px] text-slate-400 tabular-nums">
+                      <td className="w-11 py-3 pr-2 pl-4 align-middle font-mono text-[11px] text-slate-400 tabular-nums">
                         {rowOrder}
                       </td>
-                      <td className="px-3 py-3 align-top">
-                        <div className="flex flex-wrap items-center gap-1.5">
+                      <td className="min-w-72 px-3 py-3 align-middle">
+                        <div className="flex flex-nowrap items-center gap-1.5 whitespace-nowrap">
                           <button
                             type="button"
                             onClick={(e) => {
@@ -400,24 +537,29 @@ export function CxBucketPage() {
                             )}
                           </button>
                           <span
-                            className={`rounded-md px-2 py-0.5 text-[10px] font-medium ${
-                              sourceInfo.kind === 'new_activation'
-                                ? 'bg-indigo-50/90 text-indigo-700 ring-1 ring-indigo-100'
-                                : 'bg-sky-50/90 text-sky-700 ring-1 ring-sky-100'
-                            }`}
+                            className={`shrink-0 rounded-md px-2 py-0.5 text-[10px] font-medium ${sourceInfo.kind === 'new_activation'
+                              ? 'bg-indigo-50/90 text-indigo-700 ring-1 ring-indigo-100'
+                              : 'bg-sky-50/90 text-sky-700 ring-1 ring-sky-100'
+                              }`}
                           >
                             {sourceInfo.idLabel}
                           </span>
                         </div>
                         {snippet.summaryLine ? (
-                          <p className="mt-1 text-[11px] font-medium text-text-secondary">
+                          <p
+                            title={snippet.summaryLine}
+                            className="mt-1 max-w-xs truncate text-[11px] font-medium text-text-secondary lg:max-w-sm"
+                          >
                             {snippet.summaryLine}
                           </p>
                         ) : null}
                       </td>
 
-                      <td className="px-3 py-3 align-top">
-                        <p className="text-xs font-medium text-slate-700">
+                      <td className="min-w-52 px-3 py-3 align-middle">
+                        <p
+                          title={snippet.areaLabel || t.batchName || undefined}
+                          className="max-w-xs truncate text-xs font-medium text-slate-700 xl:max-w-sm"
+                        >
                           {snippet.areaLabel || t.batchName || '—'}
                         </p>
                         {snippet.dateLabel ? (
@@ -427,11 +569,10 @@ export function CxBucketPage() {
                         ) : null}
                       </td>
 
-                      <td className="px-3 py-3 align-middle whitespace-nowrap">
+                      <td className="w-36 px-3 py-3 align-middle whitespace-nowrap">
                         <span
-                          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                            CX_CALL_STATUS_META[t.callStatus].badgeClass
-                          }`}
+                          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${CX_CALL_STATUS_META[t.callStatus].badgeClass
+                            }`}
                         >
                           <span
                             className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT_CLASS[t.callStatus]}`}
@@ -447,21 +588,29 @@ export function CxBucketPage() {
                               : ''}
                           </p>
                         ) : null}
+                        {t.callStatus === 'callback' &&
+                        (t.callbackAt || t.formAnswers?.waktuDihubungi) ? (
+                          <p className="mt-0.5 text-[11px] font-medium text-amber-700">
+                            Jadwal:{' '}
+                            {t.callbackAt
+                              ? formatDateTime(t.callbackAt)
+                              : t.formAnswers?.waktuDihubungi}
+                          </p>
+                        ) : null}
                       </td>
 
-                      <td className="py-3 pr-4 pl-3 text-right align-middle whitespace-nowrap">
-                        <div className="inline-flex flex-nowrap items-center gap-1.5">
+                      <td className="w-68 py-3 pr-4 pl-3 text-right align-middle whitespace-nowrap">
+                        <div className="inline-flex flex-nowrap items-center justify-end gap-2">
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               openConfirmationModal(t, 'connected');
                             }}
-                            className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
-                              savedConnected
-                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                : 'border-primary/25 bg-primary/8 text-blue-700 hover:border-primary hover:bg-primary hover:text-white'
-                            }`}
+                            className={`inline-flex h-8.5 min-w-32 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-xs font-semibold transition-colors ${savedConnected
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                              : 'border-primary/25 bg-primary/8 text-blue-700 hover:border-primary hover:bg-primary hover:text-white'
+                              }`}
                           >
                             <PhoneCall className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                             <span>Call Terhubung</span>
@@ -472,11 +621,10 @@ export function CxBucketPage() {
                               e.stopPropagation();
                               openConfirmationModal(t, 'disconnected');
                             }}
-                            className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
-                              savedDisconnected
-                                ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                                : 'border-border bg-white text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800'
-                            }`}
+                            className={`inline-flex h-8.5 min-w-33 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-xs font-semibold transition-colors ${savedDisconnected
+                              ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                              : 'border-border bg-white text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800'
+                              }`}
                           >
                             <PhoneOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                             <span>Tidak Terhubung</span>

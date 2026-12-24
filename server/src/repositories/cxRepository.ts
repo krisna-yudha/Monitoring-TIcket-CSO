@@ -89,6 +89,7 @@ interface CxAgentStatsRowDb extends RowDataPacket {
   pending_count: number | string;
   callback_count: number | string;
   completed_count: number | string;
+  disconnected_count: number | string;
   sesuai_count: number | string;
   tidak_sesuai_count: number | string;
   total_assigned_count: number | string;
@@ -102,6 +103,23 @@ const DEFAULT_ELIMINATION_CONFIG: CxEliminationConfig = {
 };
 
 const BATCH_INSERT_SIZE = 400;
+const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+/**
+ * Returns the UTC ISO-8601 timestamp for 00:00:00.000 WIB (Asia/Jakarta, UTC+7)
+ * of the calendar day containing `now`. Any batch created before this cutoff belongs
+ * to a previous calendar day.
+ */
+export function getJakartaDayCutoffIso(now: Date = new Date()): string {
+  const wibClock = new Date(now.getTime() + WIB_OFFSET_MS);
+  const wibMidnightUtcMs =
+    Date.UTC(
+      wibClock.getUTCFullYear(),
+      wibClock.getUTCMonth(),
+      wibClock.getUTCDate(),
+    ) - WIB_OFFSET_MS;
+  return new Date(wibMidnightUtcMs).toISOString();
+}
 
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback;
@@ -219,7 +237,146 @@ export class CxRepositoryError extends Error {
 }
 
 export class CxRepository {
+  private cleanupInFlight: Promise<{
+    cutoffIso: string;
+    purgedTicketsCount: number;
+    deletedBatchesCount: number;
+    cleanedBatchIds: string[];
+  }> | null = null;
+
   constructor(private readonly pool: Pool) {}
+
+  /**
+   * Permanently removes eliminated and unassigned tickets from previous WIB calendar days
+   * while preserving every ticket already distributed to an Agent CX. Empty expired batches
+   * (0 distributed tickets) are removed cleanly.
+   */
+  async cleanupExpiredBatches(nowOverride?: Date): Promise<{
+    cutoffIso: string;
+    purgedTicketsCount: number;
+    deletedBatchesCount: number;
+    cleanedBatchIds: string[];
+  }> {
+    if (!nowOverride && this.cleanupInFlight) {
+      return this.cleanupInFlight;
+    }
+
+    const execute = async () => {
+      const now = nowOverride ?? new Date();
+      const cutoffIso = getJakartaDayCutoffIso(now);
+
+      const [dirtyRows] = await this.pool.query<Array<RowDataPacket & { id: string }>>(
+        `SELECT id
+         FROM cx_batches
+         WHERE created_at < ?
+           AND (
+             eliminated_count > 0
+             OR eligible_count <> distributed_count
+             OR total_rows <> distributed_count
+             OR distributed_count = 0
+           )
+         ORDER BY created_at ASC`,
+        [cutoffIso],
+      );
+
+      if (dirtyRows.length === 0) {
+        return {
+          cutoffIso,
+          purgedTicketsCount: 0,
+          deletedBatchesCount: 0,
+          cleanedBatchIds: [],
+        };
+      }
+
+      const nowIso = now.toISOString();
+      let purgedTicketsCount = 0;
+      let deletedBatchesCount = 0;
+      const cleanedBatchIds: string[] = [];
+
+      const dbConn = await this.pool.getConnection();
+      try {
+        await dbConn.beginTransaction();
+
+        for (const candidate of dirtyRows) {
+          const [lockedRows] = await dbConn.query<
+            Array<RowDataPacket & { id: string; created_at: string }>
+          >('SELECT id, created_at FROM cx_batches WHERE id = ? LIMIT 1 FOR UPDATE', [
+            candidate.id,
+          ]);
+          const batchRow = lockedRows[0];
+          if (!batchRow || batchRow.created_at >= cutoffIso) {
+            continue;
+          }
+
+          const [deleteRes] = await dbConn.query(
+            `DELETE FROM cx_tickets
+             WHERE batch_id = ?
+               AND (is_eliminated = 1 OR distribution_status <> 'assigned')`,
+            [batchRow.id],
+          );
+          purgedTicketsCount += Number(
+            (deleteRes as { affectedRows?: number }).affectedRows ?? 0,
+          );
+
+          const [remainingRows] = await dbConn.query<
+            Array<RowDataPacket & { assigned_cnt: number | string }>
+          >(
+            `SELECT COUNT(*) AS assigned_cnt
+             FROM cx_tickets
+             WHERE batch_id = ?
+               AND is_eliminated = 0
+               AND distribution_status = 'assigned'`,
+            [batchRow.id],
+          );
+          const assignedCnt = Number(remainingRows[0]?.assigned_cnt ?? 0);
+
+          if (assignedCnt === 0) {
+            await dbConn.query('DELETE FROM cx_batches WHERE id = ?', [batchRow.id]);
+            deletedBatchesCount += 1;
+          } else {
+            await dbConn.query(
+              `UPDATE cx_batches
+               SET total_rows = ?,
+                   eligible_count = ?,
+                   eliminated_count = 0,
+                   distributed_count = ?,
+                   updated_at = ?
+               WHERE id = ?`,
+              [assignedCnt, assignedCnt, assignedCnt, nowIso, batchRow.id],
+            );
+          }
+
+          cleanedBatchIds.push(batchRow.id);
+        }
+
+        await dbConn.commit();
+      } catch (err) {
+        await safeRollback(dbConn);
+        throw err;
+      } finally {
+        safeRelease(dbConn);
+      }
+
+      return {
+        cutoffIso,
+        purgedTicketsCount,
+        deletedBatchesCount,
+        cleanedBatchIds,
+      };
+    };
+
+    if (nowOverride) {
+      return execute();
+    }
+
+    const promise = execute().finally(() => {
+      if (this.cleanupInFlight === promise) {
+        this.cleanupInFlight = null;
+      }
+    });
+    this.cleanupInFlight = promise;
+    return promise;
+  }
 
   async createBatchWithTickets(input: {
     batchName: string;
@@ -329,6 +486,7 @@ export class CxRepository {
   }
 
   async listBatches(): Promise<CxBatchRecord[]> {
+    await this.cleanupExpiredBatches();
     const [rows] = await this.pool.query<CxBatchRowDb[]>(
       `SELECT b.*, u.name AS uploaded_by_name
        FROM cx_batches b
@@ -339,6 +497,7 @@ export class CxRepository {
   }
 
   async getBatchById(batchId: string): Promise<CxBatchRecord | null> {
+    await this.cleanupExpiredBatches();
     const [rows] = await this.pool.query<CxBatchRowDb[]>(
       `SELECT b.*, u.name AS uploaded_by_name
        FROM cx_batches b
@@ -604,6 +763,7 @@ export class CxRepository {
         COALESCE(SUM(CASE WHEN t.call_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_count,
         COALESCE(SUM(CASE WHEN t.call_status = 'callback' THEN 1 ELSE 0 END), 0) AS callback_count,
         COALESCE(SUM(CASE WHEN t.call_status = 'completed' THEN 1 ELSE 0 END), 0) AS completed_count,
+        COALESCE(SUM(CASE WHEN t.call_status = 'disconnected' THEN 1 ELSE 0 END), 0) AS disconnected_count,
         COALESCE(SUM(CASE WHEN t.conformity_status = 'sesuai' THEN 1 ELSE 0 END), 0) AS sesuai_count,
         COALESCE(SUM(CASE WHEN t.conformity_status = 'tidak_sesuai' THEN 1 ELSE 0 END), 0) AS tidak_sesuai_count,
         COUNT(t.id) AS total_assigned_count
@@ -625,6 +785,7 @@ export class CxRepository {
       pendingCount: Number(r.pending_count ?? 0),
       callbackCount: Number(r.callback_count ?? 0),
       completedCount: Number(r.completed_count ?? 0),
+      disconnectedCount: Number(r.disconnected_count ?? 0),
       sesuaiCount: Number(r.sesuai_count ?? 0),
       tidakSesuaiCount: Number(r.tidak_sesuai_count ?? 0),
       totalAssignedCount: Number(r.total_assigned_count ?? 0),
@@ -644,6 +805,7 @@ export class CxRepository {
     remainingUnassignedCount: number;
     breakdown: Array<{ agentId: string; agentName: string; count: number }>;
   }> {
+    await this.cleanupExpiredBatches();
     const now = new Date().toISOString();
     const dbConn = await this.pool.getConnection();
     const breakdown: Array<{ agentId: string; agentName: string; count: number }> = [];
@@ -919,8 +1081,13 @@ export class CxRepository {
         clauses.push("t.is_eliminated = 0 AND t.distribution_status = 'unassigned'");
         break;
       case 'assigned':
+        clauses.push("t.is_eliminated = 0 AND t.distribution_status = 'assigned'");
+        break;
       case 'bucket':
         clauses.push("t.is_eliminated = 0 AND t.distribution_status = 'assigned'");
+        if (!filters.callStatus) {
+          clauses.push("t.call_status <> 'disconnected'");
+        }
         break;
       case 'results':
         clauses.push(
@@ -988,7 +1155,8 @@ export class CxRepository {
     if (filters.scope === 'results') {
       orderSql = 'ORDER BY COALESCE(t.form_updated_at, t.form_submitted_at, t.assigned_at) DESC, t.row_number ASC';
     } else if (filters.scope === 'bucket') {
-      orderSql = "ORDER BY FIELD(t.call_status, 'pending', 'callback', 'completed'), t.assigned_at DESC, t.row_number ASC";
+      orderSql =
+        "ORDER BY FIELD(t.call_status, 'pending', 'callback', 'completed', 'disconnected'), t.assigned_at DESC, t.row_number ASC";
     } else if (filters.batchId) {
       orderSql = 'ORDER BY t.row_number ASC';
     }
@@ -1016,7 +1184,14 @@ export class CxRepository {
     page: number;
     pageSize: number;
     totalPages: number;
+    statusCounts?: {
+      pending: number;
+      callback: number;
+      completed: number;
+      disconnected: number;
+    };
   }> {
+    await this.cleanupExpiredBatches();
     const pageSize = Math.max(1, Math.min(100, filters.pageSize ?? 25));
     const { whereSql, params, orderSql } = this.buildTicketFilterQuery(filters);
 
@@ -1047,12 +1222,53 @@ export class CxRepository {
       [...params, pageSize, offset],
     );
 
+    let statusCounts:
+      | { pending: number; callback: number; completed: number; disconnected: number }
+      | undefined;
+
+    if (filters.scope === 'bucket') {
+      // Aggregate per-status bucket tab counts matching current non-status filters
+      const summaryFilter = this.buildTicketFilterQuery({
+        ...filters,
+        scope: 'assigned',
+        callStatus: undefined,
+      });
+      const [statusRows] = await this.pool.query<
+        Array<
+          RowDataPacket & {
+            pending_count: number;
+            callback_count: number;
+            completed_count: number;
+            disconnected_count: number;
+          }
+        >
+      >(
+        `SELECT
+          COALESCE(SUM(CASE WHEN t.call_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_count,
+          COALESCE(SUM(CASE WHEN t.call_status = 'callback' THEN 1 ELSE 0 END), 0) AS callback_count,
+          COALESCE(SUM(CASE WHEN t.call_status = 'completed' THEN 1 ELSE 0 END), 0) AS completed_count,
+          COALESCE(SUM(CASE WHEN t.call_status = 'disconnected' THEN 1 ELSE 0 END), 0) AS disconnected_count
+         FROM cx_tickets t
+         LEFT JOIN users assignee ON assignee.id = t.assigned_to_user_id
+         ${summaryFilter.whereSql}`,
+        summaryFilter.params,
+      );
+      const stats = statusRows[0];
+      statusCounts = {
+        pending: Number(stats?.pending_count ?? 0),
+        callback: Number(stats?.callback_count ?? 0),
+        completed: Number(stats?.completed_count ?? 0),
+        disconnected: Number(stats?.disconnected_count ?? 0),
+      };
+    }
+
     return {
       items: rows.map(mapTicket),
       totalItems,
       page,
       pageSize,
       totalPages,
+      ...(statusCounts ? { statusCounts } : {}),
     };
   }
 
@@ -1140,7 +1356,7 @@ export class CxRepository {
       } else if (payload.callOutcome === 'minta_callback') {
         nextCallStatus = 'callback';
       } else {
-        nextCallStatus = 'callback';
+        nextCallStatus = 'disconnected';
       }
     }
 
@@ -1197,6 +1413,7 @@ export class CxRepository {
     dateFrom?: string;
     dateTo?: string;
   }): Promise<CxDashboardSummary> {
+    await this.cleanupExpiredBatches();
     const clauses: string[] = [];
     const params: unknown[] = [];
 
@@ -1227,6 +1444,7 @@ export class CxRepository {
         COALESCE(SUM(CASE WHEN is_eliminated = 0 AND distribution_status = 'assigned' AND call_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_count,
         COALESCE(SUM(CASE WHEN is_eliminated = 0 AND distribution_status = 'assigned' AND call_status = 'callback' THEN 1 ELSE 0 END), 0) AS callback_count,
         COALESCE(SUM(CASE WHEN is_eliminated = 0 AND distribution_status = 'assigned' AND call_status = 'completed' THEN 1 ELSE 0 END), 0) AS completed_count,
+        COALESCE(SUM(CASE WHEN is_eliminated = 0 AND distribution_status = 'assigned' AND call_status = 'disconnected' THEN 1 ELSE 0 END), 0) AS disconnected_count,
         COALESCE(SUM(CASE WHEN is_eliminated = 0 AND conformity_status = 'sesuai' THEN 1 ELSE 0 END), 0) AS sesuai_count,
         COALESCE(SUM(CASE WHEN is_eliminated = 0 AND conformity_status = 'tidak_sesuai' THEN 1 ELSE 0 END), 0) AS tidak_sesuai_count,
         COALESCE(SUM(CASE WHEN is_eliminated = 0 AND service_type = 'keluhan' THEN 1 ELSE 0 END), 0) AS keluhan_total,
@@ -1254,6 +1472,7 @@ export class CxRepository {
       pendingCount: Number(row.pending_count ?? 0),
       callbackCount: Number(row.callback_count ?? 0),
       completedCount: Number(row.completed_count ?? 0),
+      disconnectedCount: Number(row.disconnected_count ?? 0),
       sesuaiCount: Number(row.sesuai_count ?? 0),
       tidakSesuaiCount: Number(row.tidak_sesuai_count ?? 0),
       keluhanStats: {

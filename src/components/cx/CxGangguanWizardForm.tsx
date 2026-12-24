@@ -174,10 +174,13 @@ export function CxGangguanWizardForm({
         : 'tidak_diangkat',
     );
     setCallStatus(
-      ticket.formSubmittedAt
+      ticket.formSubmittedAt &&
+        (connectionBranch === 'connected'
+          ? ticket.callOutcome === 'tersambung'
+          : ticket.callOutcome !== 'tersambung')
         ? ticket.callStatus
         : connectionBranch === 'disconnected'
-          ? 'callback'
+          ? 'disconnected'
           : 'completed',
     );
     setCallbackAt(ticket.callbackAt ?? '');
@@ -186,8 +189,8 @@ export function CxGangguanWizardForm({
 
   const path = buildGangguanPath(connectionBranch, answers);
   const currentIdx = Math.max(0, path.indexOf(currentSection));
-  const nextSection = getNextGangguanSectionId(currentSection, answers);
   const isFinalStep = currentSection === 'sec_27';
+  const nextSection = getNextGangguanSectionId(currentSection, answers);
 
   const updateAnswer = <K extends keyof CxGangguanFormAnswers>(
     key: K,
@@ -307,22 +310,22 @@ export function CxGangguanWizardForm({
           </div>
         ) : null}
 
-        {/* Branch & Flow Progress Banner */}
-        <div
-          className={`rounded-xl border px-3.5 py-2.5 space-y-2 ${
-            connectionBranch === 'connected'
-              ? 'border-primary/25 bg-primary/5'
-              : 'border-amber-200 bg-amber-50/70'
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+        {/* Compact Single Header Bar + Collapsible Data Responden */}
+        <div className="rounded-xl border border-border bg-white shadow-2xs">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 ${
+              showRespondentEditor ? 'rounded-t-xl border-b border-border' : 'rounded-xl'
+            } ${
+              connectionBranch === 'connected' ? 'bg-primary/5' : 'bg-amber-50/70'
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-2">
               {connectionBranch === 'connected' ? (
-                <PhoneCall className="h-4 w-4 text-primary" aria-hidden="true" />
+                <PhoneCall className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
               ) : (
-                <PhoneOff className="h-4 w-4 text-amber-700" aria-hidden="true" />
+                <PhoneOff className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
               )}
-              <div>
+              <div className="min-w-0">
                 <p
                   className={`text-xs font-bold ${
                     connectionBranch === 'connected' ? 'text-primary' : 'text-amber-900'
@@ -332,98 +335,59 @@ export function CxGangguanWizardForm({
                     ? 'Form Call Terhubung — Gangguan'
                     : 'Form Tidak Terhubung — Gangguan'}
                 </p>
-                <p className="text-[11px] text-text-secondary">
-                  {currentSection.replace('sec_', 'Bagian ')}:{' '}
-                  {GANGGUAN_SECTION_TITLES[currentSection]} • Langkah {currentIdx + 1} dari{' '}
-                  {path.length}
+                <p className="truncate text-[11px] text-text-secondary">
+                  <span>
+                    {currentSection === 'sec_11_petugas'
+                      ? 'Bagian 11a'
+                      : currentSection.replace('sec_', 'Bagian ')}
+                    : {GANGGUAN_SECTION_TITLES[currentSection]}
+                  </span>
+                  {answers.sbu ? (
+                    <>
+                      {' • SBU: '}
+                      <strong className="font-semibold text-text-primary">{answers.sbu}</strong>
+                    </>
+                  ) : null}
                 </p>
               </div>
             </div>
 
-            {canEdit && allowBranchSwitch ? (
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() =>
-                  onBranchSwitch(connectionBranch === 'connected' ? 'disconnected' : 'connected')
-                }
-                className="text-[11px] font-semibold text-text-secondary underline-offset-2 hover:text-primary hover:underline"
+                onClick={() => setShowRespondentEditor((v) => !v)}
+                className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors ${
+                  sec1Invalid
+                    ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                    : 'border-border bg-white text-slate-700 hover:bg-slate-50'
+                }`}
               >
-                {connectionBranch === 'connected'
-                  ? 'Ubah ke Tidak Terhubung'
-                  : 'Ubah ke Call Terhubung'}
+                <span>{sec1Invalid ? 'Lengkapi Data' : 'Data Responden'}</span>
+                {showRespondentEditor ? (
+                  <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                )}
               </button>
-            ) : null}
+
+              {canEdit && allowBranchSwitch ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onBranchSwitch(connectionBranch === 'connected' ? 'disconnected' : 'connected')
+                  }
+                  className="text-[11px] font-semibold text-text-secondary underline-offset-2 hover:text-primary hover:underline"
+                >
+                  {connectionBranch === 'connected'
+                    ? 'Ubah ke Tidak Terhubung'
+                    : 'Ubah ke Call Terhubung'}
+                </button>
+              ) : null}
+            </div>
           </div>
 
-          {path.length > 1 ? (
-            <div className="flex flex-wrap items-center gap-1 pt-0.5">
-              {path.map((sec, idx) => {
-                const isActive = sec === currentSection;
-                const canJump = Boolean(ticket.formSubmittedAt) || idx <= currentIdx;
-                return (
-                  <button
-                    key={sec}
-                    type="button"
-                    disabled={!canJump}
-                    onClick={() => {
-                      if (!canJump) return;
-                      setStepError(null);
-                      setCurrentSection(sec);
-                    }}
-                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                      isActive
-                        ? 'bg-primary text-white'
-                        : canJump
-                          ? 'bg-white text-slate-700 ring-1 ring-border hover:bg-slate-100'
-                          : 'bg-white/60 text-slate-400 cursor-default'
-                    }`}
-                  >
-                    {sec.replace('sec_', 'B')}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-        </div>
-
-        {/* Collapsible Section 1: Data Responden Gangguan */}
-        <div className="rounded-xl border border-border bg-slate-50/70">
-          <button
-            type="button"
-            onClick={() => setShowRespondentEditor((v) => !v)}
-            className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left"
-          >
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
-                  Bagian 1 • Data Responden Gangguan
-                </span>
-                {sec1Invalid ? (
-                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                    Perlu dilengkapi
-                  </span>
-                ) : null}
-              </div>
-              <p className="mt-0.5 truncate text-xs text-text-secondary">
-                CSO: <strong className="text-text-primary">{answers.namaOnlineCso || '—'}</strong>
-                {' • '}
-                Pelanggan: <strong className="text-text-primary">{answers.namaPelanggan || '—'}</strong>
-                {' • '}
-                SBU: <strong className="text-text-primary">{answers.sbu || '—'}</strong>
-              </p>
-            </div>
-            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary">
-              <span>{showRespondentEditor ? 'Tutup' : 'Ubah'}</span>
-              {showRespondentEditor ? (
-                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </span>
-          </button>
-
           {showRespondentEditor ? (
-            <div className="grid grid-cols-1 gap-3 border-t border-border bg-white p-3.5 sm:grid-cols-2 rounded-b-xl">
+            <div className="grid grid-cols-1 gap-3 bg-white p-3.5 sm:grid-cols-2 rounded-b-xl">
               <div>
                 <label htmlFor={csoId} className="mb-1 block text-xs font-medium text-slate-600">
                   Nama Online CSO *
@@ -697,11 +661,109 @@ export function CxGangguanWizardForm({
               value={answers.adaPetugasDatang}
               disabled={!canEdit}
               options={[
-                { value: 'Ada petugas yang datang', label: 'Ada petugas yang datang' },
-                { value: 'Tidak ada petugas yang datang', label: 'Tidak ada petugas yang datang' },
+                {
+                  value: 'Ada petugas yang datang',
+                  label: 'Ada petugas yang datang',
+                  nextHint: 'Pertanyaan Gangguan',
+                },
+                {
+                  value: 'Tidak ada petugas yang datang',
+                  label: 'Tidak ada petugas yang datang',
+                  nextHint: 'Pilihan Kontak',
+                },
               ]}
               onChange={(v) => updateAnswer('adaPetugasDatang', v)}
             />
+          ) : null}
+
+          {currentSection === 'sec_11_petugas' ? (
+            <div className="space-y-2.5">
+              <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                Pertanyaan Gangguan (Kunjungan Petugas)
+              </p>
+
+              {(
+                [
+                  {
+                    field: 'petugasMenghubungiSebelumDatang',
+                    label: '1. Apakah petugas menghubungi Bapak/ibu sebelum datang ke lokasi? *',
+                    options: ['Ya', 'Tidak', 'Tidak terjawab'],
+                  },
+                  {
+                    field: 'petugasSesuaiJadwal',
+                    label:
+                      '2. Apakah waktu kedatangan petugas sesuai dengan jadwal yang disampaikan? *',
+                    options: ['Ya', 'Tidak', 'Tidak terjawab'],
+                  },
+                  {
+                    field: 'petugasCepatDatang',
+                    label: '3. Apakah petugas cepat datang ke lokasi setelah melapor? *',
+                    options: ['Ya', 'Tidak', 'Tidak terjawab'],
+                  },
+                  {
+                    field: 'lamaPetugasDatang',
+                    label: '4. Berapa lama petugas datang setelah pelaporan disampaikan? *',
+                    options: ['1 hari', '2 hari', '3 hari', '>= 4 hari', 'Tidak terjawab'],
+                  },
+                  {
+                    field: 'petugasPakaiSeragamApd',
+                    label:
+                      '5. Apakah petugas yang datang menggunakan seragam dan atribut perlindungan diri? *',
+                    options: ['Ya', 'Tidak', 'Tidak terjawab'],
+                  },
+                  {
+                    field: 'petugasRamahSopan',
+                    label: '6. Apakah petugas ramah dan sopan ? *',
+                    options: ['Ya', 'Tidak', 'Tidak terjawab'],
+                  },
+                  {
+                    field: 'petugasSelesaikanKendala',
+                    label: '7. Apakah petugas dapat menyelesaikan kendala internet yang dialami? *',
+                    options: ['Ya', 'Tidak', 'Tidak terjawab'],
+                  },
+                  {
+                    field: 'petugasMintaBiayaTip',
+                    label:
+                      '8. Apakah petugas meminta/menerima tambahan biaya / tip sebelum meninggalkan lokasi? *',
+                    options: ['Ya', 'Tidak', 'Tidak terjawab'],
+                  },
+                ] as const
+              ).map((q) => (
+                <fieldset
+                  key={q.field}
+                  className="rounded-lg border border-border bg-slate-50/60 p-3"
+                >
+                  <legend className="mb-2 text-xs font-semibold text-text-primary">{q.label}</legend>
+                  <div
+                    className={`grid gap-2 ${
+                      q.options.length > 3 ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-3'
+                    }`}
+                  >
+                    {q.options.map((opt) => {
+                      const active = answers[q.field] === opt;
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          disabled={!canEdit}
+                          aria-pressed={active}
+                          onClick={() =>
+                            updateAnswer(q.field, opt as CxGangguanFormAnswers[typeof q.field])
+                          }
+                          className={`rounded-md border px-2 py-2 text-xs font-medium transition-colors ${
+                            active
+                              ? 'border-primary bg-primary text-white'
+                              : 'border-border bg-white text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+              ))}
+            </div>
           ) : null}
 
           {currentSection === 'sec_12' ? (
@@ -735,7 +797,7 @@ export function CxGangguanWizardForm({
           ) : null}
 
           {currentSection === 'sec_14' ? (
-            <div className="space-y-4">
+            <div className="space-y-2.5">
               <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
                 Pertanyaan Terkait Contact Center
               </p>
@@ -1189,6 +1251,7 @@ export function CxGangguanWizardForm({
                   >
                     <option value="completed">Selesai</option>
                     <option value="callback">Callback / Hubungi Ulang</option>
+                    <option value="disconnected">Tidak Terhubung (Rekap Tidak Terhubung)</option>
                   </select>
                 </div>
 
@@ -1255,9 +1318,7 @@ export function CxGangguanWizardForm({
               onClick={handleNext}
               className="inline-flex min-h-9.5 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-white hover:bg-blue-700"
             >
-              <span>
-                Lanjut{nextSection ? ` ke ${GANGGUAN_SECTION_TITLES[nextSection]}` : ''}
-              </span>
+              <span>Lanjut</span>
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           ) : canEdit ? (

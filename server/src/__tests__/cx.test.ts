@@ -4,7 +4,12 @@ import { describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
 import type { ServerConfig } from '../config/env.js';
 import { chunkByByteBudget } from '../db/database.js';
-import { CxRepositoryError, type CxRepository } from '../repositories/cxRepository.js';
+import type { Pool, PoolConnection } from 'mysql2/promise';
+import {
+  CxRepository,
+  CxRepositoryError,
+  getJakartaDayCutoffIso,
+} from '../repositories/cxRepository.js';
 import type { SpreadsheetRepository } from '../repositories/spreadsheetRepository.js';
 import type { UserRepository } from '../repositories/userRepository.js';
 import { hashPassword } from '../services/authService.js';
@@ -165,6 +170,7 @@ function createCxTestEnv() {
           pendingCount: assigned.filter((t) => t.callStatus === 'pending').length,
           callbackCount: assigned.filter((t) => t.callStatus === 'callback').length,
           completedCount: assigned.filter((t) => t.callStatus === 'completed').length,
+          disconnectedCount: assigned.filter((t) => t.callStatus === 'disconnected').length,
           sesuaiCount: assigned.filter((t) => t.conformityStatus === 'sesuai').length,
           tidakSesuaiCount: assigned.filter((t) => t.conformityStatus === 'tidak_sesuai').length,
           totalAssignedCount: assigned.length,
@@ -378,21 +384,47 @@ function createCxTestEnv() {
       batchId?: string;
       scope?: string;
       assignedToUserId?: string;
+      callStatus?: CxTicketRecord['callStatus'];
       page?: number;
       pageSize?: number;
     }) {
       let items = Array.from(tickets.values());
       if (filters.batchId) items = items.filter((t) => t.batchId === filters.batchId);
+      if (filters.assignedToUserId) {
+        items = items.filter((t) => t.assignedToUserId === filters.assignedToUserId);
+      }
+
+      const bucketSummaryItems =
+        filters.scope === 'bucket'
+          ? items.filter((t) => !t.isEliminated && t.distributionStatus === 'assigned')
+          : [];
+      const statusCounts =
+        filters.scope === 'bucket'
+          ? {
+              pending: bucketSummaryItems.filter((t) => t.callStatus === 'pending').length,
+              callback: bucketSummaryItems.filter((t) => t.callStatus === 'callback').length,
+              completed: bucketSummaryItems.filter((t) => t.callStatus === 'completed').length,
+              disconnected: bucketSummaryItems.filter((t) => t.callStatus === 'disconnected')
+                .length,
+            }
+          : undefined;
+
       if (filters.scope === 'eligible') items = items.filter((t) => !t.isEliminated);
       if (filters.scope === 'eliminated') items = items.filter((t) => t.isEliminated);
-      if (filters.scope === 'bucket' || filters.scope === 'assigned') {
+      if (filters.scope === 'assigned') {
         items = items.filter((t) => !t.isEliminated && t.distributionStatus === 'assigned');
+      }
+      if (filters.scope === 'bucket') {
+        items = items.filter((t) => !t.isEliminated && t.distributionStatus === 'assigned');
+        if (!filters.callStatus) {
+          items = items.filter((t) => t.callStatus !== 'disconnected');
+        }
       }
       if (filters.scope === 'results') {
         items = items.filter((t) => !t.isEliminated && t.formSubmittedAt !== null);
       }
-      if (filters.assignedToUserId) {
-        items = items.filter((t) => t.assignedToUserId === filters.assignedToUserId);
+      if (filters.callStatus) {
+        items = items.filter((t) => t.callStatus === filters.callStatus);
       }
       return {
         items,
@@ -400,6 +432,7 @@ function createCxTestEnv() {
         page: 1,
         pageSize: filters.pageSize ?? 25,
         totalPages: 1,
+        ...(statusCounts ? { statusCounts } : {}),
       };
     },
     async exportTickets() {
@@ -430,7 +463,12 @@ function createCxTestEnv() {
       t.callOutcome = payload.callOutcome;
       t.conformityStatus = payload.conformityStatus;
       t.callStatus =
-        payload.callStatus ?? (payload.callOutcome === 'tersambung' ? 'completed' : 'callback');
+        payload.callStatus ??
+        (payload.callOutcome === 'tersambung'
+          ? 'completed'
+          : payload.callOutcome === 'minta_callback'
+            ? 'callback'
+            : 'disconnected');
       t.discrepancyReason = payload.discrepancyReason ?? null;
       t.agentNotes = payload.agentNotes ?? null;
       t.callbackAt = payload.callbackAt ?? null;
@@ -455,6 +493,7 @@ function createCxTestEnv() {
         pendingCount: assigned.filter((t) => t.callStatus === 'pending').length,
         callbackCount: assigned.filter((t) => t.callStatus === 'callback').length,
         completedCount: assigned.filter((t) => t.callStatus === 'completed').length,
+        disconnectedCount: assigned.filter((t) => t.callStatus === 'disconnected').length,
         sesuaiCount: eligible.filter((t) => t.conformityStatus === 'sesuai').length,
         tidakSesuaiCount: eligible.filter((t) => t.conformityStatus === 'tidak_sesuai').length,
         keluhanStats: {
@@ -851,13 +890,45 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     expect(rrDist.status).toBe(200);
     expect(rrDist.body.assignedCount).toBe(1);
 
-    // Agent 1 fetches own bucket
+    // Agent 1 fetches own bucket (2 tickets assigned)
     const bucket1 = await request(app)
       .get('/api/cx/tickets?scope=bucket&assignedTo=me')
       .set('Authorization', `Bearer ${agent1Token}`);
     expect(bucket1.status).toBe(200);
     expect(bucket1.body.items).toHaveLength(2);
     const ticketId1 = bucket1.body.items[0].id as string;
+    const ticketId2 = bucket1.body.items[1].id as string;
+
+    // Submitting Tidak Terhubung moves ticketId2 out of main bucket into disconnected recap
+    const discSubmit = await request(app)
+      .patch(`/api/cx/tickets/${ticketId2}/form`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({
+        serviceType: 'keluhan',
+        callOutcome: 'tidak_diangkat',
+        conformityStatus: 'belum_terkonfirmasi',
+        agentNotes: 'Tidak diangkat 3x',
+      });
+    expect(discSubmit.status).toBe(200);
+    expect(discSubmit.body.ticket.callStatus).toBe('disconnected');
+
+    const activeBucketAfterDisc = await request(app)
+      .get('/api/cx/tickets?scope=bucket&assignedTo=me')
+      .set('Authorization', `Bearer ${agent1Token}`);
+    expect(activeBucketAfterDisc.body.items).toHaveLength(1);
+    expect(activeBucketAfterDisc.body.items[0].id).toBe(ticketId1);
+    expect(activeBucketAfterDisc.body.statusCounts).toEqual({
+      pending: 1,
+      callback: 0,
+      completed: 0,
+      disconnected: 1,
+    });
+
+    const discRecap = await request(app)
+      .get('/api/cx/tickets?scope=bucket&assignedTo=me&callStatus=disconnected')
+      .set('Authorization', `Bearer ${agent1Token}`);
+    expect(discRecap.body.items).toHaveLength(1);
+    expect(discRecap.body.items[0].id).toBe(ticketId2);
 
     // Agent 2 CANNOT edit Agent 1's ticket form
     const forbiddenEdit = await request(app)
@@ -897,6 +968,10 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
           berhasilTerhubung: 'Ya',
           greetingStatus: 'Benar',
           kondisiInternet: 'Normal tapi kendala',
+          adaPetugasDatang: 'Ada petugas yang datang',
+          petugasMenghubungiSebelumDatang: 'Ya',
+          lamaPetugasDatang: '2 hari',
+          petugasMintaBiayaTip: 'Tidak',
           csatScore: 3,
           npsScore: 8,
           statusKelengkapan: 'Lengkap',
@@ -908,13 +983,17 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     expect(submitOk.body.ticket.callStatus).toBe('completed');
     expect(submitOk.body.ticket.formAnswers?.sbu).toBe('Jawa Barat');
 
-    // Agent 2 CAN view team results (including Agent 1's submission)
+    // Agent 2 CAN view team results (including Agent 1's submission & Tidak Terhubung submission)
     const teamResults = await request(app)
       .get('/api/cx/tickets?scope=results')
       .set('Authorization', `Bearer ${agent2Token}`);
     expect(teamResults.status).toBe(200);
-    expect(teamResults.body.items).toHaveLength(1);
-    expect(teamResults.body.items[0].discrepancyReason).toBe('Bandwidth belum sesuai paket');
+    expect(teamResults.body.items).toHaveLength(2);
+    expect(
+      teamResults.body.items.some(
+        (item: CxTicketRecord) => item.discrepancyReason === 'Bandwidth belum sesuai paket',
+      ),
+    ).toBe(true);
 
     // Admin can monitor dashboard & manually reassign ticket to Agent 2
     const adminDash = await request(app)
@@ -922,6 +1001,7 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
       .set('Authorization', `Bearer ${adminToken}`);
     expect(adminDash.status).toBe(200);
     expect(adminDash.body.summary.tidakSesuaiCount).toBe(1);
+    expect(adminDash.body.summary.disconnectedCount).toBe(1);
     expect(adminDash.body.summary.keluhanStats.tidakSesuai).toBe(1);
 
     const reassignRes = await request(app)
@@ -942,6 +1022,177 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     )).toBe(true);
     expect(csvExport.text).toContain('Bandwidth belum sesuai paket');
     expect(csvExport.text).toContain('Normal tapi kendala');
+    expect(csvExport.text).toContain('Berapa lama petugas datang setelah pelaporan disampaikan?');
+    expect(csvExport.text).toContain('2 hari');
     expect(csvExport.text).toContain('Perlu tindak lanjut NS (Outbound call)');
+  });
+
+  it('purges previous-WIB-day eliminated & unassigned tickets while keeping distributed tickets intact', async () => {
+    // 25 Des 2026 05:20:15 WIB -> cutoff 25 Des 2026 00:00:00 WIB = 2026-12-24T17:00:00.000Z
+    const nowWib = new Date('2026-12-25T05:20:15+07:00');
+    const cutoff = getJakartaDayCutoffIso(nowWib);
+    expect(cutoff).toBe('2026-12-24T17:00:00.000Z');
+
+    interface MockBatchRow {
+      id: string;
+      created_at: string;
+      total_rows: number;
+      eligible_count: number;
+      eliminated_count: number;
+      distributed_count: number;
+      updated_at: string;
+    }
+    interface MockTicketRow {
+      id: string;
+      batch_id: string;
+      is_eliminated: number;
+      distribution_status: 'unassigned' | 'assigned';
+    }
+
+    const dbBatches: MockBatchRow[] = [
+      {
+        // Uploaded yesterday 24 Des 12:25 WIB
+        id: 'batch_yesterday_mixed',
+        created_at: new Date('2026-12-24T12:25:14+07:00').toISOString(),
+        total_rows: 4,
+        eligible_count: 3,
+        eliminated_count: 1,
+        distributed_count: 2,
+        updated_at: '2026-12-24T05:25:14.000Z',
+      },
+      {
+        // Uploaded yesterday 24 Des 23:55 WIB with 0 distributed tickets
+        id: 'batch_yesterday_empty',
+        created_at: new Date('2026-12-24T23:55:00+07:00').toISOString(),
+        total_rows: 2,
+        eligible_count: 1,
+        eliminated_count: 1,
+        distributed_count: 0,
+        updated_at: '2026-12-24T16:55:00.000Z',
+      },
+      {
+        // Uploaded today 25 Des 00:05 WIB -> must stay untouched
+        id: 'batch_today',
+        created_at: new Date('2026-12-25T00:05:00+07:00').toISOString(),
+        total_rows: 3,
+        eligible_count: 2,
+        eliminated_count: 1,
+        distributed_count: 1,
+        updated_at: '2026-12-24T17:05:00.000Z',
+      },
+    ];
+
+    let dbTickets: MockTicketRow[] = [
+      { id: 't_ym_elim', batch_id: 'batch_yesterday_mixed', is_eliminated: 1, distribution_status: 'unassigned' },
+      { id: 't_ym_pool', batch_id: 'batch_yesterday_mixed', is_eliminated: 0, distribution_status: 'unassigned' },
+      { id: 't_ym_dist_1', batch_id: 'batch_yesterday_mixed', is_eliminated: 0, distribution_status: 'assigned' },
+      { id: 't_ym_dist_2', batch_id: 'batch_yesterday_mixed', is_eliminated: 0, distribution_status: 'assigned' },
+      { id: 't_ye_elim', batch_id: 'batch_yesterday_empty', is_eliminated: 1, distribution_status: 'unassigned' },
+      { id: 't_ye_pool', batch_id: 'batch_yesterday_empty', is_eliminated: 0, distribution_status: 'unassigned' },
+      { id: 't_td_elim', batch_id: 'batch_today', is_eliminated: 1, distribution_status: 'unassigned' },
+      { id: 't_td_pool', batch_id: 'batch_today', is_eliminated: 0, distribution_status: 'unassigned' },
+      { id: 't_td_dist', batch_id: 'batch_today', is_eliminated: 0, distribution_status: 'assigned' },
+    ];
+
+    const runQuery = async (sql: string, params: unknown[] = []): Promise<[unknown, unknown[]]> => {
+      const normalized = sql.replace(/\s+/g, ' ').trim();
+      if (normalized.startsWith('SELECT id FROM cx_batches WHERE created_at < ?')) {
+        const cut = String(params[0]);
+        const hits = dbBatches
+          .filter(
+            (b) =>
+              b.created_at < cut &&
+              (b.eliminated_count > 0 ||
+                b.eligible_count !== b.distributed_count ||
+                b.total_rows !== b.distributed_count ||
+                b.distributed_count === 0),
+          )
+          .map((b) => ({ id: b.id }));
+        return [hits, []];
+      }
+      if (normalized.startsWith('SELECT id, created_at FROM cx_batches WHERE id = ? LIMIT 1 FOR UPDATE')) {
+        const found = dbBatches.find((b) => b.id === String(params[0]));
+        return [found ? [{ id: found.id, created_at: found.created_at }] : [], []];
+      }
+      if (normalized.startsWith('DELETE FROM cx_tickets WHERE batch_id = ?')) {
+        const batchId = String(params[0]);
+        const before = dbTickets.length;
+        dbTickets = dbTickets.filter(
+          (t) => !(t.batch_id === batchId && (t.is_eliminated === 1 || t.distribution_status !== 'assigned')),
+        );
+        return [{ affectedRows: before - dbTickets.length }, []];
+      }
+      if (normalized.startsWith('SELECT COUNT(*) AS assigned_cnt FROM cx_tickets')) {
+        const batchId = String(params[0]);
+        const cnt = dbTickets.filter(
+          (t) => t.batch_id === batchId && t.is_eliminated === 0 && t.distribution_status === 'assigned',
+        ).length;
+        return [[{ assigned_cnt: cnt }], []];
+      }
+      if (normalized.startsWith('DELETE FROM cx_batches WHERE id = ?')) {
+        const batchId = String(params[0]);
+        const idx = dbBatches.findIndex((b) => b.id === batchId);
+        if (idx >= 0) dbBatches.splice(idx, 1);
+        return [{ affectedRows: idx >= 0 ? 1 : 0 }, []];
+      }
+      if (normalized.startsWith('UPDATE cx_batches SET total_rows = ?')) {
+        const [tot, elig, dist, updAt, batchId] = params;
+        const target = dbBatches.find((b) => b.id === String(batchId));
+        if (target) {
+          target.total_rows = Number(tot);
+          target.eligible_count = Number(elig);
+          target.eliminated_count = 0;
+          target.distributed_count = Number(dist);
+          target.updated_at = String(updAt);
+        }
+        return [{ affectedRows: target ? 1 : 0 }, []];
+      }
+      throw new Error(`Unexpected SQL in test mock: ${normalized}`);
+    };
+
+    const fakeConn = {
+      beginTransaction: async () => undefined,
+      commit: async () => undefined,
+      rollback: async () => undefined,
+      release: () => undefined,
+      query: runQuery,
+    } as unknown as PoolConnection;
+
+    const fakePool = {
+      query: runQuery,
+      getConnection: async () => fakeConn,
+    } as unknown as Pool;
+
+    const repo = new CxRepository(fakePool);
+    const result = await repo.cleanupExpiredBatches(nowWib);
+
+    expect(result.purgedTicketsCount).toBe(4); // 2 from mixed + 2 from empty yesterday
+    expect(result.deletedBatchesCount).toBe(1); // empty yesterday batch removed
+    expect(result.cleanedBatchIds).toEqual(['batch_yesterday_mixed', 'batch_yesterday_empty']);
+
+    // Distributed tickets from yesterday remain; today's batch remains untouched
+    expect(dbTickets.map((t) => t.id)).toEqual([
+      't_ym_dist_1',
+      't_ym_dist_2',
+      't_td_elim',
+      't_td_pool',
+      't_td_dist',
+    ]);
+    expect(dbBatches.map((b) => b.id)).toEqual(['batch_yesterday_mixed', 'batch_today']);
+    expect(dbBatches[0]).toMatchObject({
+      total_rows: 2,
+      eligible_count: 2,
+      eliminated_count: 0,
+      distributed_count: 2,
+    });
+
+    // Running cleanup a second time on the same day is a fast no-op
+    const secondRun = await repo.cleanupExpiredBatches(nowWib);
+    expect(secondRun).toEqual({
+      cutoffIso: cutoff,
+      purgedTicketsCount: 0,
+      deletedBatchesCount: 0,
+      cleanedBatchIds: [],
+    });
   });
 });

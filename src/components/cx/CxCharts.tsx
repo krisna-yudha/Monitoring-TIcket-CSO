@@ -63,6 +63,13 @@ export function CxPipelineDonutChart({ summary }: { summary: CxDashboardSummary 
       badgeBg: 'bg-amber-50 text-warning',
     },
     {
+      id: 'disconnected',
+      label: 'Tidak Terhubung',
+      value: summary?.disconnectedCount ?? 0,
+      color: '#E11D48',
+      badgeBg: 'bg-rose-50 text-rose-700',
+    },
+    {
       id: 'pending',
       label: 'Belum Call',
       value: summary?.pendingCount ?? 0,
@@ -405,6 +412,10 @@ export function CxAgentWorkloadChart({ summary }: { summary: CxDashboardSummary 
             Callback
           </span>
           <span className="inline-flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-rose-600" aria-hidden="true" />
+            Tidak Terhubung
+          </span>
+          <span className="inline-flex items-center gap-1">
             <span className="h-2 w-2 rounded-full bg-primary" aria-hidden="true" />
             Belum Call
           </span>
@@ -418,7 +429,8 @@ export function CxAgentWorkloadChart({ summary }: { summary: CxDashboardSummary 
           const sesuaiW = total > 0 ? (agent.sesuaiCount / total) * 100 : 0;
           const tidakW = total > 0 ? (agent.tidakSesuaiCount / total) * 100 : 0;
           const callbackW = total > 0 ? (agent.callbackCount / total) * 100 : 0;
-          const pendingW = Math.max(0, 100 - sesuaiW - tidakW - callbackW);
+          const disconnectedW = total > 0 ? (agent.disconnectedCount / total) * 100 : 0;
+          const pendingW = Math.max(0, 100 - sesuaiW - tidakW - callbackW - disconnectedW);
           const pct = total > 0 ? Math.round((agent.completedCount / total) * 100) : 0;
 
           return (
@@ -467,6 +479,13 @@ export function CxAgentWorkloadChart({ summary }: { summary: CxDashboardSummary 
                         className="h-full bg-warning"
                         style={{ width: `${callbackW}%` }}
                         title={`Callback: ${agent.callbackCount}`}
+                      />
+                    ) : null}
+                    {disconnectedW > 0 ? (
+                      <div
+                        className="h-full bg-rose-600"
+                        style={{ width: `${disconnectedW}%` }}
+                        title={`Tidak Terhubung: ${agent.disconnectedCount}`}
                       />
                     ) : null}
                     {pendingW > 0 ? (

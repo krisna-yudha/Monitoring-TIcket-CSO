@@ -1,4 +1,5 @@
 import type {
+  CxBatchRecord,
   CxCallOutcome,
   CxCallStatus,
   CxConformityStatus,
@@ -23,6 +24,10 @@ export const CX_CALL_STATUS_META: Record<
   completed: {
     label: 'Selesai',
     badgeClass: 'bg-emerald-100 text-emerald-800',
+  },
+  disconnected: {
+    label: 'Tidak Terhubung',
+    badgeClass: 'bg-rose-100 text-rose-800',
   },
 };
 
@@ -135,6 +140,77 @@ export function formatSafeCustomerName(ticket: CxTicketRecord): string {
     return '';
   }
   return name;
+}
+
+const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+/**
+ * Checks whether `isoTimestamp` was created on a previous WIB (Asia/Jakarta, UTC+7) calendar day
+ * relative to `now`. Matches the server retention rule where expired non-distributed/eliminated
+ * tickets are purged at 00:00 WIB while distributed agent tickets stay preserved.
+ */
+export function isExpiredJakartaCalendarDay(
+  isoTimestamp?: string | null,
+  now: Date = new Date(),
+): boolean {
+  if (!isoTimestamp) return false;
+  const createdMs = Date.parse(isoTimestamp);
+  if (Number.isNaN(createdMs)) return false;
+  const wibNow = new Date(now.getTime() + WIB_OFFSET_MS);
+  const wibCutoffUtcMs =
+    Date.UTC(wibNow.getUTCFullYear(), wibNow.getUTCMonth(), wibNow.getUTCDate()) -
+    WIB_OFFSET_MS;
+  return createdMs < wibCutoffUtcMs;
+}
+
+export function formatCxUploadDateLabel(isoTimestamp?: string | null): string {
+  if (!isoTimestamp) return 'Tanggal tidak diketahui';
+  const date = new Date(isoTimestamp);
+  if (Number.isNaN(date.getTime())) return '—';
+  return new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Jakarta',
+  }).format(date);
+}
+
+export function formatCxUploadTimeLabel(isoTimestamp?: string | null): string {
+  if (!isoTimestamp) return '';
+  const date = new Date(isoTimestamp);
+  if (Number.isNaN(date.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Jakarta',
+  }).formatToParts(date);
+  const hh = parts.find((p) => p.type === 'hour')?.value ?? '00';
+  const mm = parts.find((p) => p.type === 'minute')?.value ?? '00';
+  return `${hh}:${mm}`;
+}
+
+/**
+ * Builds clean upload-date filter labels for CX batches (WIB).
+ * Includes HH:mm only when more than one batch was uploaded on the same calendar day.
+ */
+export function buildCxBatchLabelMap(batches: CxBatchRecord[]): Map<string, string> {
+  const dateCounts = new Map<string, number>();
+  for (const b of batches) {
+    const dateLabel = formatCxUploadDateLabel(b.createdAt);
+    dateCounts.set(dateLabel, (dateCounts.get(dateLabel) ?? 0) + 1);
+  }
+  const result = new Map<string, string>();
+  for (const b of batches) {
+    const dateLabel = formatCxUploadDateLabel(b.createdAt);
+    if ((dateCounts.get(dateLabel) ?? 0) > 1) {
+      const timeLabel = formatCxUploadTimeLabel(b.createdAt);
+      result.set(b.id, timeLabel ? `${dateLabel} • ${timeLabel}` : dateLabel);
+    } else {
+      result.set(b.id, dateLabel);
+    }
+  }
+  return result;
 }
 
 export interface CxBasicInfoItem {

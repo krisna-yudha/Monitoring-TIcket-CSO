@@ -20,6 +20,7 @@ export type GangguanSectionId =
   | 'sec_9'
   | 'sec_10'
   | 'sec_11'
+  | 'sec_11_petugas'
   | 'sec_12'
   | 'sec_13'
   | 'sec_14'
@@ -49,6 +50,7 @@ export const GANGGUAN_SECTION_TITLES: Record<GangguanSectionId, string> = {
   sec_9: 'Tidak bersedia mengikuti survei',
   sec_10: 'Waktu dihubungi',
   sec_11: 'Bersedia mengikuti survei',
+  sec_11_petugas: 'Pertanyaan Gangguan',
   sec_12: 'Pilihan Kontak',
   sec_13: 'Kanal CC yang dipilih',
   sec_14: 'Pertanyaan Terkait Contact Center',
@@ -244,7 +246,11 @@ export function getNextGangguanSectionId(
     case 'sec_10':
       return 'sec_26';
     case 'sec_11':
-      return answers.adaPetugasDatang ? 'sec_12' : null;
+      if (answers.adaPetugasDatang === 'Ada petugas yang datang') return 'sec_11_petugas';
+      if (answers.adaPetugasDatang === 'Tidak ada petugas yang datang') return 'sec_12';
+      return null;
+    case 'sec_11_petugas':
+      return 'sec_12';
     case 'sec_12':
       if (answers.pilihanKontak === 'Contact Center') return 'sec_13';
       if (
@@ -371,6 +377,20 @@ export function validateGangguanSection(
         : 'Masukkan tanggal dan jam yang diinginkan responden.';
     case 'sec_11':
       return answers.adaPetugasDatang ? null : 'Pilih informasi kedatangan petugas gangguan.';
+    case 'sec_11_petugas':
+      if (
+        !answers.petugasMenghubungiSebelumDatang ||
+        !answers.petugasSesuaiJadwal ||
+        !answers.petugasCepatDatang ||
+        !answers.lamaPetugasDatang ||
+        !answers.petugasPakaiSeragamApd ||
+        !answers.petugasRamahSopan ||
+        !answers.petugasSelesaikanKendala ||
+        !answers.petugasMintaBiayaTip
+      ) {
+        return 'Seluruh pertanyaan terkait kunjungan petugas gangguan (8 pertanyaan) wajib dijawab.';
+      }
+      return null;
     case 'sec_12':
       return answers.pilihanKontak ? null : 'Pilih pihak yang dihubungi pelanggan.';
     case 'sec_13':
@@ -440,6 +460,16 @@ const SECTION_FIELDS: Record<GangguanSectionId, Array<keyof CxGangguanFormAnswer
   sec_9: ['bersediaDihubungiLain'],
   sec_10: ['waktuDihubungi'],
   sec_11: ['adaPetugasDatang'],
+  sec_11_petugas: [
+    'petugasMenghubungiSebelumDatang',
+    'petugasSesuaiJadwal',
+    'petugasCepatDatang',
+    'lamaPetugasDatang',
+    'petugasPakaiSeragamApd',
+    'petugasRamahSopan',
+    'petugasSelesaikanKendala',
+    'petugasMintaBiayaTip',
+  ],
   sec_12: ['pilihanKontak'],
   sec_13: ['kanalCc'],
   sec_14: ['ccMudahTerhubung', 'ccCepatRespon', 'ccMemberiSolusi'],
@@ -483,7 +513,7 @@ export function deriveDefaultBucketStatusFromGangguan(
   branch: 'connected' | 'disconnected',
   answers: CxGangguanFormAnswers,
 ): CxCallStatus {
-  if (branch === 'disconnected') return 'callback';
+  if (branch === 'disconnected') return 'disconnected';
   if (answers.bersediaDihubungiLain === 'Ya' || answers.bersediaKontakLain === 'Ya') {
     return 'callback';
   }
@@ -567,6 +597,14 @@ export function extractGangguanSummaryItems(
   push('Bersedia Jam Lain', answers.bersediaDihubungiLain);
   push('Waktu Dihubungi Kembali', answers.waktuDihubungi);
   push('Petugas Gangguan', answers.adaPetugasDatang);
+  push('Petugas Menghubungi Sebelum Datang', answers.petugasMenghubungiSebelumDatang);
+  push('Waktu Kedatangan Sesuai Jadwal', answers.petugasSesuaiJadwal);
+  push('Petugas Cepat Datang Setelah Lapor', answers.petugasCepatDatang);
+  push('Lama Petugas Datang Setelah Lapor', answers.lamaPetugasDatang);
+  push('Petugas Pakai Seragam & APD', answers.petugasPakaiSeragamApd);
+  push('Petugas Ramah & Sopan', answers.petugasRamahSopan);
+  push('Petugas Menyelesaikan Kendala', answers.petugasSelesaikanKendala);
+  push('Petugas Minta/Terima Biaya/Tip', answers.petugasMintaBiayaTip);
   push('Pilihan Kontak', answers.pilihanKontak);
   push('Kanal Contact Center', answers.kanalCc);
   if (answers.ccMudahTerhubung || answers.ccCepatRespon || answers.ccMemberiSolusi) {

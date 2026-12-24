@@ -106,9 +106,7 @@ Dokumentasi ini berisi **daftar lengkap pertanyaan, pilihan jawaban, dan mekanis
 
 ### 7. No telepon bisa dihubungi (`-40`)
 * **Pertanyaan:** Nama dan No telepon yang bisa dihubungi *(Teks Singkat / Wajib)*
-* **Alur Setelah Diisi:**
-  * Jika datang setelah **Bagian 23: Panduan MyICON+** (`ICRM = Belum` dan `Penggunaan != Tidak terjawab`) → Lanjut ke **Bagian 24: STATUS HUBUNGKAN AKUN MYICON+ (`-112`)**
-  * Jika datang dari **Bagian 20 (`ICRM = Sudah`)** atau **Bagian 22 (`Tidak terjawab`)** → Lanjut ke **Bagian 26: STATUS (`-13`)**
+* **Alur Setelah Diisi:** Lanjut ke **Bagian 26: STATUS (`-13`)**
 
 ---
 
@@ -130,17 +128,28 @@ Dokumentasi ini berisi **daftar lengkap pertanyaan, pilihan jawaban, dan mekanis
 
 ### 10. Waktu dihubungi (`-64`)
 * **Pertanyaan:** Waktu yang diinginkan untuk dihubungi kembali (tanggal dan jam) *(Teks Singkat / Wajib)*
-* **Alur Setelah Diisi:**
-  * Jika datang setelah **Bagian 23: Panduan MyICON+** (`ICRM = Belum` dan `Penggunaan != Tidak terjawab`) → Lanjut ke **Bagian 24: STATUS HUBUNGKAN AKUN MYICON+ (`-112`)**
-  * Jika datang dari **Bagian 20 (`ICRM = Sudah`)** atau **Bagian 22 (`Tidak terjawab`)** → Lanjut ke **Bagian 26: STATUS (`-13`)**
+* **Alur Setelah Diisi:** Lanjut ke **Bagian 26: STATUS (`-13`)**
 
 ---
 
 ### 11. Bersedia mengikuti survei (`-72`)
 * **Pertanyaan:** Apakah terdapat petugas gangguan yang datang ke rumah Bapak/ Ibu? *(Wajib)*
 * **Opsi & Alur:**
-  * `Ada petugas yang datang` → Lanjut ke **Bagian 12: Pilihan Kontak (`-75`)**
+  * `Ada petugas yang datang` → Lanjut ke **Bagian 11a: Pertanyaan Gangguan**
   * `Tidak ada petugas yang datang` → Lanjut ke **Bagian 12: Pilihan Kontak (`-75`)**
+
+---
+
+### 11a. Pertanyaan Gangguan *(Jika Ada petugas yang datang)*
+1. Apakah petugas menghubungi Bapak/ibu sebelum datang ke lokasi? *(Wajib: `Ya`, `Tidak`, `Tidak terjawab`)*
+2. Apakah waktu kedatangan petugas sesuai dengan jadwal yang disampaikan? *(Wajib: `Ya`, `Tidak`, `Tidak terjawab`)*
+3. Apakah petugas cepat datang ke lokasi setelah melapor? *(Wajib: `Ya`, `Tidak`, `Tidak terjawab`)*
+4. Berapa lama petugas datang setelah pelaporan disampaikan? *(Wajib: `1 hari`, `2 hari`, `3 hari`, `>= 4 hari`, `Tidak terjawab`)*
+5. Apakah petugas yang datang menggunakan seragam dan atribut perlindungan diri? *(Wajib: `Ya`, `Tidak`, `Tidak terjawab`)*
+6. Apakah petugas ramah dan sopan ? *(Wajib: `Ya`, `Tidak`, `Tidak terjawab`)*
+7. Apakah petugas dapat menyelesaikan kendala internet yang dialami? *(Wajib: `Ya`, `Tidak`, `Tidak terjawab`)*
+8. Apakah petugas meminta/menerima tambahan biaya / tip sebelum meninggalkan lokasi? *(Wajib: `Ya`, `Tidak`, `Tidak terjawab`)*
+* **Alur Setelah Diisi:** Lanjut ke **Bagian 12: Pilihan Kontak (`-75`)**
 
 ---
 
@@ -268,9 +277,7 @@ Dokumentasi ini berisi **daftar lengkap pertanyaan, pilihan jawaban, dan mekanis
   * `Tidak berhasil`
   * `Tidak dipandu / Hanya edukasi cara pemakaian MyICON+`
   * `Tidak terjawab`
-* **Alur Setelah Diisi:**
-  * Jika datang setelah **Bagian 23: Panduan MyICON+** (`ICRM = Belum` dan `Penggunaan != Tidak terjawab`) → Lanjut ke **Bagian 24: STATUS HUBUNGKAN AKUN MYICON+ (`-112`)**
-  * Jika datang dari **Bagian 20 (`ICRM = Sudah`)** atau **Bagian 22 (`Tidak terjawab`)** → Lanjut ke **Bagian 26: STATUS (`-13`)**
+* **Alur Setelah Diisi:** Lanjut ke **Bagian 26: STATUS (`-13`)**
 
 ---
 

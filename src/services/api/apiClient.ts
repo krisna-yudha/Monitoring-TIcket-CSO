@@ -180,6 +180,12 @@ export interface CxTicketQueryResponse {
   page: number;
   pageSize: number;
   totalPages: number;
+  statusCounts?: {
+    pending: number;
+    callback: number;
+    completed: number;
+    disconnected: number;
+  };
 }
 
 function buildCxTicketQueryString(params: CxTicketQueryParams = {}): string {

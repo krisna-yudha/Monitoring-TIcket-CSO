@@ -316,6 +316,37 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
                 );
               })}
             </nav>
+            {user ? (
+              <div className="space-y-2 border-t border-border p-3">
+                {user.role === 'admin' ? (
+                  <Link
+                    to="/"
+                    onClick={() => setMobileDrawerOpen(false)}
+                    className="flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs font-semibold text-primary hover:bg-primary/10"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Kembali ke Panel Admin</span>
+                  </Link>
+                ) : null}
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-text-primary">{user.name}</p>
+                    <p className="truncate text-[11px] text-text-secondary">{subRoleLabel}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileDrawerOpen(false);
+                      void auth?.logout();
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-white px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/5"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Keluar</span>
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </aside>
         </div>
       ) : null}

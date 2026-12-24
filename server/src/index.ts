@@ -19,9 +19,28 @@ async function bootstrap() {
   const cache = new WorksheetCacheService(config.syncCacheTtlMs);
   const syncService = new SpreadsheetSyncService(spreadsheetRepo, cache);
 
+  const runCxRetentionCleanup = async () => {
+    try {
+      const res = await cxRepo.cleanupExpiredBatches();
+      if (res.purgedTicketsCount > 0 || res.deletedBatchesCount > 0) {
+        console.log(
+          `[CX Retention] Cleaned ${res.purgedTicketsCount} expired non-distributed/eliminated ticket(s), removed ${res.deletedBatchesCount} empty batch(es) before ${res.cutoffIso}.`,
+        );
+      }
+    } catch (err) {
+      console.error('[CX Retention] Failed to run daily batch cleanup:', err);
+    }
+  };
+
+  await runCxRetentionCleanup();
+
   if (config.schedulerEnabled) {
     syncService.startScheduler();
   }
+
+  const cxRetentionTimer = config.schedulerEnabled
+    ? setInterval(() => void runCxRetentionCleanup(), 5 * 60 * 1000)
+    : null;
 
   const app = createApp({
     config,
@@ -40,6 +59,7 @@ async function bootstrap() {
   });
 
   const shutdown = async () => {
+    if (cxRetentionTimer) clearInterval(cxRetentionTimer);
     syncService.stopScheduler();
     server.close();
     await db.close();

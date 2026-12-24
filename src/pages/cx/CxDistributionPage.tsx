@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Power,
   RefreshCw,
+  Search,
   Send,
   Users,
 } from 'lucide-react';
@@ -23,6 +24,9 @@ import type {
 } from '../../types/spreadsheet';
 import {
   CX_CALL_STATUS_META,
+  buildCxBatchLabelMap,
+  classifyCxTicketSource,
+  formatCxUploadDateLabel,
   formatSafeCustomerName,
 } from '../../utils/cxLabels';
 import { formatDateTime, formatNumber } from '../../utils/formatters';
@@ -44,6 +48,7 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
 
   const [tickets, setTickets] = useState<CxTicketRecord[]>([]);
   const [scope, setScope] = useState<'assigned' | 'unassigned' | 'eligible'>('assigned');
+  const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [totalItems, setTotalItems] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
@@ -103,6 +108,7 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
       const res = await apiClient.cxQueryTickets({
         batchId: selectedBatchId,
         scope,
+        q: search || undefined,
         page,
         pageSize: 15,
       });
@@ -112,7 +118,7 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
     } catch {
       // ignore transient error
     }
-  }, [selectedBatchId, scope, page]);
+  }, [selectedBatchId, scope, search, page]);
 
   useEffect(() => {
     void loadBatchTickets();
@@ -123,6 +129,7 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
     ? Math.max(0, activeBatch.eligibleCount - activeBatch.distributedCount)
     : 0;
   const onDutyAgents = useMemo(() => agents.filter((a) => a.isOnDuty), [agents]);
+  const batchLabelMap = useMemo(() => buildCxBatchLabelMap(batches), [batches]);
 
   // Live simulation of how many tickets each selected On-Duty agent will receive
   const simulation = useMemo(() => {
@@ -253,7 +260,7 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
               <div>
                 <label htmlFor={batchIdInput} className="mb-1 block text-xs font-medium text-slate-600">
-                  Batch Sumber
+                  Tanggal Upload
                 </label>
                 <select
                   id={batchIdInput}
@@ -266,9 +273,11 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
                 >
                   {batches.map((b) => {
                     const pool = Math.max(0, b.eligibleCount - b.distributedCount);
+                    const dateLabel =
+                      batchLabelMap.get(b.id) ?? formatCxUploadDateLabel(b.createdAt);
                     return (
                       <option key={b.id} value={b.id}>
-                        {b.batchName} (Siap: {pool} / Lolos: {b.eligibleCount})
+                        {dateLabel} (Siap: {pool})
                       </option>
                     );
                   })}
@@ -435,8 +444,22 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <span className="text-xs text-text-secondary tabular-nums">
-                  Simulasi: <strong className="text-text-primary">{formatNumber(simulation.totalAssigned)}</strong> dibagi
-                  {simulation.leftover > 0 ? ` • Sisa pool: ${formatNumber(simulation.leftover)}` : ''}
+                  {remainingPool === 0 && activeBatch ? (
+                    'Semua tiket lolos pada batch ini sudah terdistribusi. Gunakan Reassign di bawah jika perlu memindahkan tiket.'
+                  ) : onDutyAgents.length > 0 && selectedAgentIds.length === 0 ? (
+                    'Pilih minimal 1 akun Ready untuk membagi tiket.'
+                  ) : (
+                    <>
+                      Simulasi:{' '}
+                      <strong className="text-text-primary">
+                        {formatNumber(simulation.totalAssigned)}
+                      </strong>{' '}
+                      dibagi
+                      {simulation.leftover > 0
+                        ? ` • Sisa pool: ${formatNumber(simulation.leftover)}`
+                        : ''}
+                    </>
+                  )}
                 </span>
                 <button
                   type="button"
@@ -461,36 +484,55 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
         <section className="rounded-xl border border-border bg-white shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
             <h3 className="text-sm font-semibold text-text-primary">Tiket Batch &amp; Reassign</h3>
-            <div className="inline-flex rounded-lg border border-border bg-slate-50 p-0.5">
-              {(
-                [
-                  { id: 'assigned', label: 'Terbagi' },
-                  { id: 'unassigned', label: 'Pool' },
-                  { id: 'eligible', label: 'Semua Lolos' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setScope(tab.id);
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full sm:w-52">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-text-secondary"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  aria-label="Cari tiket distribusi"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
                     setPage(1);
                   }}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                    scope === tab.id
-                      ? 'bg-white text-text-primary shadow-xs'
-                      : 'text-text-secondary hover:text-text-primary'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+                  placeholder="Cari tiket, customer, agent..."
+                  className="h-8.5 w-full rounded-lg border border-border bg-white pr-3 pl-8 text-xs focus:border-primary focus:outline-hidden"
+                />
+              </div>
+              <div className="inline-flex rounded-lg border border-border bg-slate-50 p-0.5">
+                {(
+                  [
+                    { id: 'assigned', label: 'Terbagi' },
+                    { id: 'unassigned', label: 'Pool' },
+                    { id: 'eligible', label: 'Semua Lolos' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setScope(tab.id);
+                      setPage(1);
+                    }}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                      scope === tab.id
+                        ? 'bg-white text-text-primary shadow-xs'
+                        : 'text-text-secondary hover:text-text-primary'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
           {tickets.length === 0 ? (
             <div className="p-8 text-center text-xs text-text-secondary">
-              Belum ada tiket pada tab ini.
+              {search.trim() ? 'Tidak ada tiket yang cocok dengan pencarian.' : 'Belum ada tiket pada tab ini.'}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -507,52 +549,67 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {tickets.map((t) => (
-                    <tr key={t.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-2.5 font-mono font-semibold text-primary">
-                        {t.ticketNo || `#${t.rowNumber}`}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <p className="font-medium text-text-primary">
-                          {formatSafeCustomerName(t) || '—'}
-                        </p>
-                        <p className="text-[11px] text-text-secondary">{t.customerPhone || ''}</p>
-                      </td>
-                      <td className="px-3 py-2.5 text-text-secondary">{t.sourceCategory || '—'}</td>
-                      <td className="px-3 py-2.5">
-                        {t.assignedToName ? (
-                          <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
-                            {t.assignedToName}
+                  {tickets.map((t) => {
+                    const sourceInfo = classifyCxTicketSource(t);
+                    return (
+                      <tr key={t.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-2.5 font-mono font-semibold text-primary">
+                          {sourceInfo.identifier}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <p className="font-medium text-text-primary">
+                            {formatSafeCustomerName(t) || '—'}
+                          </p>
+                          <p className="text-[11px] text-text-secondary">{t.customerPhone || ''}</p>
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-medium ${
+                              sourceInfo.kind === 'new_activation'
+                                ? 'bg-indigo-50 text-indigo-700'
+                                : 'bg-sky-50 text-sky-700'
+                            }`}
+                          >
+                            {sourceInfo.idLabel}
                           </span>
-                        ) : (
-                          <span className="text-text-secondary">—</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                            CX_CALL_STATUS_META[t.callStatus].badgeClass
-                          }`}
-                        >
-                          {CX_CALL_STATUS_META[t.callStatus].label}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2.5 text-[11px] text-text-secondary">
-                        {formatDateTime(t.assignedAt)}
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setReassignTarget(t)}
-                          disabled={agents.length === 0}
-                          className="inline-flex h-7.5 items-center gap-1 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-primary hover:bg-slate-50 disabled:opacity-40"
-                        >
-                          <ArrowRightLeft className="h-3 w-3 text-primary" aria-hidden="true" />
-                          <span>Reassign</span>
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          {t.assignedToName ? (
+                            <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
+                              {t.assignedToName}
+                            </span>
+                          ) : (
+                            <span className="text-text-secondary">Pool</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                              CX_CALL_STATUS_META[t.callStatus].badgeClass
+                            }`}
+                          >
+                            {CX_CALL_STATUS_META[t.callStatus].label}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-[11px] text-text-secondary">
+                          {formatDateTime(t.assignedAt)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setReassignTarget(t)}
+                            disabled={agents.length === 0}
+                            className="inline-flex h-8 min-w-22 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-primary hover:bg-slate-50 disabled:opacity-40"
+                          >
+                            <ArrowRightLeft className="h-3 w-3 text-primary" aria-hidden="true" />
+                            <span>
+                              {t.distributionStatus === 'assigned' ? 'Reassign' : 'Assign'}
+                            </span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

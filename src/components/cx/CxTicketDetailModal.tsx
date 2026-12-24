@@ -116,10 +116,9 @@ export function CxTicketDetailModal({
             >
               Detail Tiket — {safeCustomerName || sourceInfo.identifier}
             </h2>
-            <p className="text-xs text-text-secondary">
-              Batch: {ticket.batchName ?? ticket.batchId}
-              {ticket.assignedToName ? ` • Agent: ${ticket.assignedToName}` : ''}
-            </p>
+            {ticket.assignedToName ? (
+              <p className="text-xs text-text-secondary">Agent: {ticket.assignedToName}</p>
+            ) : null}
           </div>
           <button
             type="button"

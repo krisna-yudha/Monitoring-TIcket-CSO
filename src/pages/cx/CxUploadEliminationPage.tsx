@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   BookmarkPlus,
-  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -39,9 +38,12 @@ import type {
 } from '../../types/spreadsheet';
 import {
   CX_ELIMINATION_OPERATORS,
+  buildCxBatchLabelMap,
+  formatCxUploadDateLabel,
   isEncryptedIcrmValue,
+  isExpiredJakartaCalendarDay,
 } from '../../utils/cxLabels';
-import { formatDateTime, formatNumber } from '../../utils/formatters';
+import { formatNumber } from '../../utils/formatters';
 
 const EMPTY_ELIMINATION_CONFIG: CxEliminationConfig = {
   dedupeByKeys: [],
@@ -153,6 +155,7 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
   const [eliminationConfig, setEliminationConfig] =
     useState<CxEliminationConfig>(EMPTY_ELIMINATION_CONFIG);
   const [previewing, setPreviewing] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
 
   const [presets, setPresets] = useState<CxEliminationPreset[]>([]);
@@ -261,15 +264,20 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
     void loadBatchTickets();
   }, [loadBatchTickets]);
 
-  const runFilesPreview = async (nextFiles: File[], nextSheets?: string[]) => {
+  const runFilesPreview = async (
+    nextFiles: File[],
+    nextSheets?: string[],
+  ): Promise<boolean> => {
     if (nextFiles.length === 0) {
       setPreview(null);
+      setPreviewError(null);
       setBatchName('');
       setSheetSelections([]);
       setEliminationConfig(EMPTY_ELIMINATION_CONFIG);
-      return;
+      return true;
     }
     setPreviewing(true);
+    setPreviewError(null);
     try {
       const res = await apiClient.cxPreviewUpload(nextFiles, nextSheets);
       setPreview(res);
@@ -280,11 +288,7 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
         setEliminationConfig(EMPTY_ELIMINATION_CONFIG);
       }
       setSheetSelections(res.files?.map((f) => f.activeSheetName) ?? [res.activeSheetName]);
-      setBatchName(
-        nextFiles.length > 1
-          ? `Combined CX (${nextFiles.length} Files) - ${new Date().toISOString().slice(0, 10)}`
-          : nextFiles[0]!.name.replace(/\.(xlsx|xls|csv|tsv)$/i, ''),
-      );
+      setBatchName(`Upload ${formatCxUploadDateLabel(new Date().toISOString())}`);
       const frdDesc = res.suggestedEliminationSummary
         ? `${formatNumber(res.totalRows)} baris • Estimasi Lolos ${formatNumber(res.suggestedEliminationSummary.eligibleCount)} (${formatNumber(res.suggestedEliminationSummary.eliminatedCount)} tereliminasi FRD).`
         : `${formatNumber(res.totalRows)} baris siap diproses.`;
@@ -296,9 +300,12 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
         description: frdDesc,
         tone: 'info',
       });
+      return true;
     } catch (err) {
       const msg = err instanceof ApiClientError ? err.message : 'Gagal membaca file Excel.';
+      setPreviewError(msg);
       showToast({ title: 'Upload gagal', description: msg, tone: 'error' });
+      return false;
     } finally {
       setPreviewing(false);
     }
@@ -306,12 +313,19 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
 
   const handleSlotFileChange = async (slot: 1 | 2, e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] ?? null;
+    try {
+      e.target.value = '';
+    } catch {
+      // ignore synthetic input reset failures in tests
+    }
     if (!file) return;
     const next1 = slot === 1 ? file : fileSlot1;
     const next2 = slot === 2 ? file : fileSlot2;
-    if (slot === 1) setFileSlot1(file);
-    else setFileSlot2(file);
-    await runFilesPreview([next1, next2].filter((f): f is File => Boolean(f)));
+    const ok = await runFilesPreview([next1, next2].filter((f): f is File => Boolean(f)));
+    if (ok) {
+      if (slot === 1) setFileSlot1(file);
+      else setFileSlot2(file);
+    }
   };
 
   const clearSlotFile = async (slot: 1 | 2) => {
@@ -500,6 +514,10 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
   const activeReadyPool = activeBatch
     ? Math.max(0, activeBatch.eligibleCount - activeBatch.distributedCount)
     : 0;
+  const batchLabelMap = useMemo(() => buildCxBatchLabelMap(batches), [batches]);
+  const isActiveBatchExpired = Boolean(
+    !preview && activeBatch && isExpiredJakartaCalendarDay(activeBatch.createdAt),
+  );
 
   return (
     <div className="space-y-4">
@@ -511,31 +529,51 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
           </h2>
           {activeColumns.length > 0 ? (
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowMappingEditor((v) => !v)}
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-secondary hover:bg-slate-50 hover:text-text-primary"
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Mapping ({mappedCount}/5)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowRulesPanel((v) => !v)}
-                className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
-                  showRulesPanel || activeRulesCount > 0
-                    ? 'border-primary/40 bg-primary/5 text-primary'
-                    : 'border-border bg-white text-text-primary hover:bg-slate-50'
-                }`}
-              >
-                <Filter className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Aturan Eliminasi ({activeRulesCount})</span>
-                {showRulesPanel ? (
-                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-              </button>
+              {!preview && activeBatch ? (
+                <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-text-secondary">
+                  {isActiveBatchExpired ? 'Arsip: ' : 'Upload: '}
+                  <strong className="text-text-primary">
+                    {batchLabelMap.get(activeBatch.id) ??
+                      formatCxUploadDateLabel(activeBatch.createdAt)}
+                  </strong>
+                </span>
+              ) : null}
+              {!isActiveBatchExpired ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowMappingEditor((v) => !v)}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-secondary hover:bg-slate-50 hover:text-text-primary"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Mapping ({mappedCount}/5)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowRulesPanel((v) => !v)}
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                      showRulesPanel || activeRulesCount > 0
+                        ? 'border-primary/40 bg-primary/5 text-primary'
+                        : 'border-border bg-white text-text-primary hover:bg-slate-50'
+                    }`}
+                  >
+                    <Filter className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Aturan Eliminasi ({activeRulesCount})</span>
+                    {showRulesPanel ? (
+                      <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                </>
+              ) : (
+                <span
+                  title="Batch melewati pergantian hari (00:00 WIB): tiket tereliminasi & belum terdistribusi sudah dihapus otomatis, tiket terdistribusi agent tetap tersimpan."
+                  className="rounded-md bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-text-secondary"
+                >
+                  Hanya menyimpan tiket terdistribusi
+                </span>
+              )}
             </div>
           ) : null}
         </div>
@@ -614,6 +652,16 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
           <p className="text-xs font-medium text-primary">Membaca &amp; menggabungkan file…</p>
         ) : null}
 
+        {previewError ? (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-danger"
+          >
+            <XCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{previewError}</span>
+          </div>
+        ) : null}
+
         {preview ? (
           <div className="space-y-3 rounded-xl border border-primary/25 bg-primary/3 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -635,7 +683,12 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
                   </span>
                 ) : null}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedFiles.length === 1 ? (
+                  <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-amber-200">
+                    {fileSlot1 ? 'Pilih File #2 untuk gabung' : 'Pilih File #1 untuk gabung'}, atau langsung simpan
+                  </span>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => {
@@ -643,6 +696,7 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
                     setFileSlot2(null);
                     setSheetSelections([]);
                     setPreview(null);
+                    setPreviewError(null);
                     setBatchName('');
                     setEliminationConfig(EMPTY_ELIMINATION_CONFIG);
                   }}
@@ -768,7 +822,7 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
         ) : null}
 
         {/* Collapsible Column Mapping */}
-        {showMappingEditor && activeColumns.length > 0 ? (
+        {!isActiveBatchExpired && showMappingEditor && activeColumns.length > 0 ? (
           <div className="rounded-xl border border-border bg-background/60 p-3.5">
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
               {(
@@ -804,11 +858,24 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
                 </div>
               ))}
             </div>
+            {!preview && activeBatch ? (
+              <div className="mt-3 flex justify-end border-t border-border pt-2.5">
+                <button
+                  type="button"
+                  onClick={() => void handleReapplyElimination()}
+                  disabled={reapplying}
+                  className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${reapplying ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>{reapplying ? 'Menyimpan…' : 'Terapkan Mapping ke Batch'}</span>
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 
         {/* Collapsible Elimination Rules Builder */}
-        {showRulesPanel && activeColumns.length > 0 ? (
+        {!isActiveBatchExpired && showRulesPanel && activeColumns.length > 0 ? (
           <div className="space-y-3 rounded-xl border border-border bg-background/70 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -1090,29 +1157,10 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
               >
                 {batches.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.batchName} — {formatDateTime(b.createdAt)}
+                    {batchLabelMap.get(b.id) ?? formatCxUploadDateLabel(b.createdAt)}
                   </option>
                 ))}
               </select>
-
-              {activeBatch ? (
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
-                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-text-primary tabular-nums">
-                    Total {formatNumber(activeBatch.totalRows)}
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-emerald-800 tabular-nums">
-                    <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                    Lolos {formatNumber(activeBatch.eligibleCount)}
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-amber-800 tabular-nums">
-                    <XCircle className="h-3 w-3" aria-hidden="true" />
-                    Eliminasi {formatNumber(activeBatch.eliminatedCount)}
-                  </span>
-                  <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-blue-700 tabular-nums">
-                    Terbagi {formatNumber(activeBatch.distributedCount)}
-                  </span>
-                </div>
-              ) : null}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -1307,10 +1355,12 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
 
       <ConfirmDialog
         open={Boolean(deleteBatchTarget)}
-        title="Hapus batch ini?"
+        title="Hapus data upload ini?"
         description={
           deleteBatchTarget
-            ? `Batch "${deleteBatchTarget.batchName}" (${deleteBatchTarget.totalRows} baris) akan dihapus permanen.`
+            ? deleteBatchTarget.distributedCount > 0
+              ? `Data upload ${batchLabelMap.get(deleteBatchTarget.id) ?? formatCxUploadDateLabel(deleteBatchTarget.createdAt)} (${formatNumber(deleteBatchTarget.totalRows)} baris, termasuk ${formatNumber(deleteBatchTarget.distributedCount)} tiket yang sudah terdistribusi ke agent) akan dihapus permanen.`
+              : `Data upload ${batchLabelMap.get(deleteBatchTarget.id) ?? formatCxUploadDateLabel(deleteBatchTarget.createdAt)} (${formatNumber(deleteBatchTarget.totalRows)} baris) akan dihapus permanen.`
             : ''
         }
         confirmLabel="Hapus Batch"

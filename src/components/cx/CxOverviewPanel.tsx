@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
   BarChart3,
   CheckCircle2,
@@ -13,6 +13,7 @@ import {
 import { useToast } from '../../context/ToastContext';
 import { apiClient, ApiClientError } from '../../services/api/apiClient';
 import type { CxBatchRecord, CxDashboardSummary } from '../../types/spreadsheet';
+import { buildCxBatchLabelMap, formatCxUploadDateLabel } from '../../utils/cxLabels';
 import { formatNumber } from '../../utils/formatters';
 import {
   CxAgentWorkloadChart,
@@ -84,11 +85,16 @@ export function CxOverviewPanel({
     summary && summary.totalDistributed > 0
       ? Math.round((summary.completedCount / summary.totalDistributed) * 100)
       : 0;
+  const eliminatedPct =
+    summary && summary.totalUploaded > 0
+      ? Math.round((summary.totalEliminated / summary.totalUploaded) * 100)
+      : 0;
   const totalConfirmed = summary ? summary.sesuaiCount + summary.tidakSesuaiCount : 0;
   const sesuaiPct =
     summary && totalConfirmed > 0 ? Math.round((summary.sesuaiCount / totalConfirmed) * 100) : 0;
 
   const activeCallQueue = (summary?.pendingCount ?? 0) + (summary?.callbackCount ?? 0);
+  const batchLabelMap = useMemo(() => buildCxBatchLabelMap(batches), [batches]);
 
   return (
     <div className="space-y-4">
@@ -98,7 +104,7 @@ export function CxOverviewPanel({
           <div className="flex flex-wrap items-end gap-2">
             <div>
               <label htmlFor={batchSelectId} className="mb-1 block text-[11px] font-medium text-text-secondary">
-                Batch
+                Tanggal Upload
               </label>
               <select
                 id={batchSelectId}
@@ -106,10 +112,10 @@ export function CxOverviewPanel({
                 onChange={(e) => setSelectedBatchId(e.target.value)}
                 className="min-h-8.5 rounded-lg border border-border bg-white px-2.5 text-xs text-text-primary focus:border-primary focus:outline-hidden"
               >
-                <option value="">Semua Batch ({batches.length})</option>
+                <option value="">Semua Tanggal ({batches.length})</option>
                 {batches.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.batchName} ({b.totalRows})
+                    {batchLabelMap.get(b.id) ?? formatCxUploadDateLabel(b.createdAt)}
                   </option>
                 ))}
               </select>
@@ -193,7 +199,7 @@ export function CxOverviewPanel({
             {formatNumber(summary?.totalEliminated ?? 0)}
           </p>
           <p className="mt-0.5 text-[11px] text-text-secondary tabular-nums">
-            Siap bagi: <strong className="text-text-primary">{formatNumber(summary?.totalUnassigned ?? 0)}</strong>
+            Tersaring: <strong className="text-text-primary">{eliminatedPct}%</strong> dari upload
           </p>
         </div>
 
@@ -206,7 +212,8 @@ export function CxOverviewPanel({
             {formatNumber(summary?.totalDistributed ?? 0)}
           </p>
           <p className="mt-0.5 text-[11px] text-text-secondary tabular-nums">
-            Antrean: <strong className="text-text-primary">{formatNumber(activeCallQueue)}</strong>
+            Siap bagi: <strong className="text-text-primary">{formatNumber(summary?.totalUnassigned ?? 0)}</strong>{' '}
+            • Antrean: <strong className="text-text-primary">{formatNumber(activeCallQueue)}</strong>
           </p>
         </div>
 
@@ -308,6 +315,7 @@ export function CxOverviewPanel({
                       <th className="px-3 py-2.5 text-right">Bucket</th>
                       <th className="px-3 py-2.5 text-right">Belum Call</th>
                       <th className="px-3 py-2.5 text-right">Callback</th>
+                      <th className="px-3 py-2.5 text-right">Tidak Terhubung</th>
                       <th className="px-3 py-2.5 text-right">Selesai</th>
                       <th className="px-3 py-2.5 text-right">Sesuai</th>
                       <th className="px-3 py-2.5 text-right">Tidak Sesuai</th>
@@ -369,6 +377,9 @@ export function CxOverviewPanel({
                           </td>
                           <td className="px-3 py-2.5 text-right tabular-nums text-warning">
                             {formatNumber(agent.callbackCount)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-rose-700">
+                            {formatNumber(agent.disconnectedCount)}
                           </td>
                           <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-primary">
                             {formatNumber(agent.completedCount)}

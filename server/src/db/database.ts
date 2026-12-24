@@ -279,7 +279,7 @@ export function createDatabaseHandle(config: ServerConfig): DatabaseHandle {
         assigned_to_user_id VARCHAR(64) NULL,
         assigned_by_user_id VARCHAR(64) NULL,
         assigned_at VARCHAR(40) NULL,
-        call_status ENUM('pending', 'callback', 'completed') NOT NULL DEFAULT 'pending',
+        call_status ENUM('pending', 'callback', 'completed', 'disconnected') NOT NULL DEFAULT 'pending',
         service_type ENUM('keluhan', 'new_activation') NULL,
         call_outcome VARCHAR(64) NULL,
         conformity_status ENUM('sesuai', 'tidak_sesuai', 'belum_terkonfirmasi') NULL,
@@ -320,6 +320,27 @@ export function createDatabaseHandle(config: ServerConfig): DatabaseHandle {
     if ((answerColRows as Array<unknown>).length === 0) {
       await conn.query(
         'ALTER TABLE cx_tickets ADD COLUMN form_answers_json LONGTEXT NULL AFTER callback_at',
+      );
+    }
+
+    const [callStatusColRows] = await conn.query(
+      `SELECT COLUMN_TYPE AS column_type FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'cx_tickets' AND COLUMN_NAME = 'call_status'
+       LIMIT 1`,
+      [config.db.database],
+    );
+    const callStatusColType = String(
+      (callStatusColRows as Array<{ column_type?: string }>)[0]?.column_type ?? '',
+    );
+    if (!callStatusColType.includes('disconnected')) {
+      await conn.query(
+        "ALTER TABLE cx_tickets MODIFY COLUMN call_status ENUM('pending', 'callback', 'completed', 'disconnected') NOT NULL DEFAULT 'pending'",
+      );
+      await conn.query(
+        `UPDATE cx_tickets
+         SET call_status = 'disconnected'
+         WHERE call_outcome IN ('tidak_diangkat', 'sibuk', 'nomor_salah')
+           AND (call_status = 'completed' OR callback_at IS NULL)`,
       );
     }
   };

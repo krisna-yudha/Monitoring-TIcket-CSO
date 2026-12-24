@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from '../App';
@@ -8,6 +8,7 @@ import { ToastProvider } from '../context/ToastContext';
 import { apiClient } from '../services/api/apiClient';
 import type { SpreadsheetDataSource } from '../services/spreadsheet';
 import type { AuthUser, CxBatchRecord, CxTicketRecord } from '../types/spreadsheet';
+import { formatCxUploadDateLabel } from '../utils/cxLabels';
 
 const now = new Date().toISOString();
 
@@ -133,6 +134,7 @@ describe('Customer Experience (CX) Frontend Flows', () => {
         pendingCount: 1,
         callbackCount: 0,
         completedCount: 0,
+        disconnectedCount: 0,
         sesuaiCount: 0,
         tidakSesuaiCount: 0,
         keluhanStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
@@ -147,6 +149,7 @@ describe('Customer Experience (CX) Frontend Flows', () => {
             pendingCount: 1,
             callbackCount: 0,
             completedCount: 0,
+            disconnectedCount: 0,
             sesuaiCount: 0,
             tidakSesuaiCount: 0,
             totalAssignedCount: 1,
@@ -159,12 +162,18 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       .mockResolvedValue({ user: { ...agentUser, isOnDuty: true } });
 
     const ticketList = [sampleTicket];
-    vi.spyOn(apiClient, 'cxQueryTickets').mockImplementation(async () => ({
+    const querySpy = vi.spyOn(apiClient, 'cxQueryTickets').mockImplementation(async () => ({
       items: ticketList,
       totalItems: ticketList.length,
       page: 1,
       pageSize: 20,
       totalPages: 1,
+      statusCounts: {
+        pending: 1,
+        callback: 0,
+        completed: 0,
+        disconnected: 2,
+      },
     }));
 
     const submitSpy = vi.spyOn(apiClient, 'cxSubmitTicketForm').mockResolvedValue({
@@ -186,6 +195,7 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       expect(screen.getByText(/Akun Anda Belum Ready \(Belum On-Duty\)/i)).toBeInTheDocument();
       expect(screen.getByRole('img', { name: /Donut chart status CX/i })).toBeInTheDocument();
       expect(screen.getByText('Keluhan vs New Activation')).toBeInTheDocument();
+      expect(screen.getByText(/Tersaring:/i)).toBeInTheDocument();
       expect(screen.queryByText(/1\. Upload & Eliminasi/i)).not.toBeInTheDocument();
     });
 
@@ -278,12 +288,34 @@ describe('Customer Experience (CX) Frontend Flows', () => {
         serviceType: 'new_activation',
         callOutcome: 'sibuk',
         conformityStatus: 'belum_terkonfirmasi',
-        callStatus: 'callback',
+        callStatus: 'disconnected',
         discrepancyReason: null,
         agentNotes: 'Kirim WA dulu, call ulang 1 jam lagi',
         callbackAt: null,
       });
     });
+
+    // Recap tab "Tidak Terhubung" exists on Bucket Saya, renders count pill & queries callStatus=disconnected
+    const discTab = screen.getByRole('tab', { name: /^Tidak Terhubung$/i });
+    expect(discTab).toHaveTextContent('2');
+    fireEvent.click(discTab);
+    await waitFor(() => {
+      expect(querySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'bucket',
+          callStatus: 'disconnected',
+        }),
+      );
+    });
+    // Switch back to Semua tab & verify filter Reset button appears only when filtering
+    fireEvent.click(screen.getByRole('tab', { name: /^Semua$/i }));
+    expect(screen.queryByRole('button', { name: /^Reset$/i })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/Cari no tiket \/ ID permohonan/i), {
+      target: { value: 'TKT-100' },
+    });
+    expect(screen.getByRole('button', { name: /^Reset$/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Reset$/i }));
+    expect(screen.queryByRole('button', { name: /^Reset$/i })).not.toBeInTheDocument();
 
     // Test Branch A (Aktivasi): Click "Call Terhubung" -> opens dedicated Form Call Terhubung — Aktivasi
     fireEvent.click(screen.getAllByRole('button', { name: /^Call Terhubung$/i })[0]);
@@ -325,6 +357,7 @@ describe('Customer Experience (CX) Frontend Flows', () => {
           pendingCount: 0,
           callbackCount: 0,
           completedCount: 1,
+          disconnectedCount: 0,
           sesuaiCount: 1,
           tidakSesuaiCount: 0,
           totalAssignedCount: 1,
@@ -338,6 +371,7 @@ describe('Customer Experience (CX) Frontend Flows', () => {
           pendingCount: 0,
           callbackCount: 0,
           completedCount: 1,
+          disconnectedCount: 0,
           sesuaiCount: 0,
           tidakSesuaiCount: 1,
           totalAssignedCount: 1,
@@ -583,6 +617,7 @@ describe('Customer Experience (CX) Frontend Flows', () => {
         pendingCount: 1,
         callbackCount: 0,
         completedCount: 0,
+        disconnectedCount: 0,
         sesuaiCount: 0,
         tidakSesuaiCount: 0,
         keluhanStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
@@ -965,34 +1000,91 @@ describe('Customer Experience (CX) Frontend Flows', () => {
 
     fireEvent.click(screen.getAllByRole('button', { name: /^Call Terhubung$/i })[0]);
 
-    // Section 1 auto-mapped SBU ("JAWA BAGIAN BARAT" -> "Jawa Barat") & starts at Greeting (sec_3)
+    // Header & compact bar omit redundant Batch metadata & cryptic step chips, while SBU auto-maps to Jawa Barat
     await waitFor(() => {
       expect(screen.getByText(/Bagian 3: Greeting/i)).toBeInTheDocument();
       expect(screen.getByText('Jawa Barat')).toBeInTheDocument();
+      expect(screen.queryByText(/Batch:/i)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^B3$/i })).not.toBeInTheDocument();
     });
 
     // sec_3: Greeting -> Benar
     fireEvent.click(screen.getByLabelText(/^Benar/i));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Nama Responder Benar/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     // sec_4: Kondisi Internet -> Normal
     await waitFor(() => {
       expect(screen.getByText(/Bagian 4: Nama Responder Benar/i)).toBeInTheDocument();
     });
     fireEvent.click(screen.getByRole('radio', { name: /^Normal$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Kesediaan mengikuti survei/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     // sec_8: Kesediaan -> Bersedia
     fireEvent.click(screen.getByRole('radio', { name: /^Bersedia$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Bersedia mengikuti survei/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
-    // sec_11: Kunjungan petugas
+    // sec_11: Kunjungan petugas -> Ada petugas yang datang routes to Pertanyaan Gangguan (sec_11_petugas)
     fireEvent.click(screen.getByRole('radio', { name: /^Ada petugas yang datang$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Pilihan Kontak/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 11a: Pertanyaan Gangguan/i)).toBeInTheDocument();
+    });
+
+    // Validates all 8 Pertanyaan Gangguan questions are required
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/8 pertanyaan.*wajib dijawab/i);
+
+    fireEvent.click(
+      within(screen.getByRole('group', { name: /Apakah petugas menghubungi/i })).getByRole('button', {
+        name: /^Ya$/i,
+      }),
+    );
+    fireEvent.click(
+      within(screen.getByRole('group', { name: /Apakah waktu kedatangan petugas/i })).getByRole(
+        'button',
+        { name: /^Ya$/i },
+      ),
+    );
+    fireEvent.click(
+      within(screen.getByRole('group', { name: /Apakah petugas cepat datang/i })).getByRole(
+        'button',
+        { name: /^Ya$/i },
+      ),
+    );
+    fireEvent.click(
+      within(screen.getByRole('group', { name: /Berapa lama petugas datang/i })).getByRole(
+        'button',
+        { name: /^1 hari$/i },
+      ),
+    );
+    fireEvent.click(
+      within(screen.getByRole('group', { name: /menggunakan seragam/i })).getByRole('button', {
+        name: /^Ya$/i,
+      }),
+    );
+    fireEvent.click(
+      within(screen.getByRole('group', { name: /Apakah petugas ramah dan sopan/i })).getByRole(
+        'button',
+        { name: /^Ya$/i },
+      ),
+    );
+    fireEvent.click(
+      within(screen.getByRole('group', { name: /dapat menyelesaikan kendala/i })).getByRole(
+        'button',
+        { name: /^Ya$/i },
+      ),
+    );
+    fireEvent.click(
+      within(screen.getByRole('group', { name: /tambahan biaya \/ tip/i })).getByRole('button', {
+        name: /^Tidak$/i,
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     // sec_12: Pilihan Kontak -> Sales ICONNET skips Kanal CC (sec_13 & sec_14) to Data ICRM (sec_15)
     fireEvent.click(screen.getByRole('radio', { name: /^Sales ICONNET$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Data ICRM/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     await waitFor(() => {
       expect(screen.getByText(/Bagian 15: Data ICRM/i)).toBeInTheDocument();
@@ -1000,24 +1092,24 @@ describe('Customer Experience (CX) Frontend Flows', () => {
 
     // sec_15: Data ICRM -> Sudah
     fireEvent.click(screen.getByRole('radio', { name: /^Sudah$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Sudah Menghubungkan Akun MyICON\+/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     // sec_16: Puas -> Tidak -> skips sec_17 directly to Kendala MyICON+ (sec_18)
     fireEvent.click(screen.getByRole('radio', { name: /^Tidak$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Kendala MyICON\+/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     // sec_18: Kendala -> Ya -> Detail kendala (sec_19)
     fireEvent.click(screen.getByRole('radio', { name: /^Ya$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Detail kendala/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     // sec_19: Detail kendala
     fireEvent.change(screen.getByLabelText(/Mohon informasikan kendala yang pernah dialami/i), {
       target: { value: 'OTP kadang terlambat masuk' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Saran terhadap MyICON\+/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     // sec_20: Saran MyICON+ (opsional)
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke CSAT dan NPS/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     // sec_25: CSAT, NPS, Saran ICONNET
     fireEvent.click(screen.getByRole('button', { name: /^CSAT 4$/i }));
@@ -1025,11 +1117,11 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     fireEvent.change(screen.getByLabelText(/Silakan memberikan saran untuk meningkatkan layanan ICONNET/i), {
       target: { value: 'Pertahankan kecepatan teknisi' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke STATUS/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     // sec_26: STATUS
     fireEvent.click(screen.getByRole('radio', { name: /^Lengkap$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke KETERANGAN/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     // sec_27: KETERANGAN & Submit
     fireEvent.change(screen.getByLabelText(/Masukkan keterangan tambahan/i), {
@@ -1051,6 +1143,10 @@ describe('Customer Experience (CX) Frontend Flows', () => {
             sbu: 'Jawa Barat',
             greetingStatus: 'Benar',
             kondisiInternet: 'Normal',
+            adaPetugasDatang: 'Ada petugas yang datang',
+            petugasMenghubungiSebelumDatang: 'Ya',
+            lamaPetugasDatang: '1 hari',
+            petugasMintaBiayaTip: 'Tidak',
             pilihanKontak: 'Sales ICONNET',
             icrmSudahHubungkanMyIcon: 'Sudah',
             detailKendalaMyIcon: 'OTP kadang terlambat masuk',
@@ -1115,44 +1211,44 @@ describe('Customer Experience (CX) Frontend Flows', () => {
 
     fireEvent.click(screen.getAllByRole('button', { name: /^Call Terhubung$/i })[0]);
     fireEvent.click(screen.getByRole('radio', { name: /^Benar$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Nama Responder Benar/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
     fireEvent.click(screen.getByRole('radio', { name: /^Normal$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Kesediaan mengikuti survei/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
     fireEvent.click(screen.getByRole('radio', { name: /^Bersedia$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Bersedia mengikuti survei/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
     fireEvent.click(screen.getByRole('radio', { name: /^Tidak ada petugas yang datang$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Pilihan Kontak/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
     fireEvent.click(screen.getByRole('radio', { name: /^Petugas Gangguan$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Data ICRM/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     // Data ICRM -> Belum -> Download MyICON+ -> Penggunaan MyICON+ -> Panduan (sec_23)
     fireEvent.click(screen.getByRole('radio', { name: /^Belum$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Download MyICON\+/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
     fireEvent.click(screen.getByRole('radio', { name: /^Belum$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Penggunaan MyICON\+/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
     fireEvent.click(screen.getByRole('radio', { name: /^Belum$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Panduan menggunakan aplikasi MyICON\+/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     await waitFor(() => {
       expect(screen.getByText(/Panduan Agent — Penggunaan Akun Aplikasi MyICON\+/i)).toBeInTheDocument();
     });
 
     // Panduan (sec_23) routes into CSAT dan NPS (sec_25)
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke CSAT dan NPS/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
     await waitFor(() => {
       expect(screen.getByText(/Bagian 25: CSAT dan NPS/i)).toBeInTheDocument();
     });
 
     // Validates CSAT, NPS, and Saran ICONNET before allowing advance
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke STATUS HUBUNGKAN AKUN MYICON\+/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
     expect(screen.getByRole('alert')).toHaveTextContent(/Skala CSAT \(1-4\) wajib dipilih/i);
 
     fireEvent.click(screen.getByRole('button', { name: /^CSAT 3$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke STATUS HUBUNGKAN AKUN MYICON\+/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
     expect(screen.getByRole('alert')).toHaveTextContent(/Skala NPS \(1-10\) wajib dipilih/i);
 
     fireEvent.click(screen.getByRole('button', { name: /^NPS 10$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke STATUS HUBUNGKAN AKUN MYICON\+/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
     expect(screen.getByRole('alert')).toHaveTextContent(/Saran untuk meningkatkan layanan ICONNET wajib diisi/i);
 
     fireEvent.change(screen.getByLabelText(/Silakan memberikan saran untuk meningkatkan layanan ICONNET/i), {
@@ -1160,15 +1256,15 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     });
 
     // CSAT dan NPS routes to STATUS HUBUNGKAN AKUN MYICON+ (sec_24), then STATUS (sec_26), then KETERANGAN (sec_27)
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke STATUS HUBUNGKAN AKUN MYICON\+/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
     await waitFor(() => {
       expect(screen.getByText(/Bagian 24: STATUS HUBUNGKAN AKUN MYICON\+/i)).toBeInTheDocument();
     });
     fireEvent.click(screen.getByRole('radio', { name: /^Berhasil$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke STATUS$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     fireEvent.click(screen.getByRole('radio', { name: /^Lengkap$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke KETERANGAN/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
     fireEvent.change(screen.getByLabelText(/Masukkan keterangan tambahan/i), {
       target: { value: 'Panduan MyICON+ berhasil dan CSAT/NPS terisi' },
     });
@@ -1193,4 +1289,113 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       );
     });
   }, 15000);
+
+  it('supports search and clear empty-pool status guidance in Distribution', async () => {
+    const completedBatch: CxBatchRecord = {
+      ...sampleBatch,
+      id: 'cxb_done',
+      batchName: 'Batch Penuh Terbagi',
+      eligibleCount: 2,
+      distributedCount: 2,
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [completedBatch] });
+    vi.spyOn(apiClient, 'cxGetAgents').mockResolvedValue({
+      agents: [
+        {
+          id: 'usr_agent_1',
+          name: 'Rina CX',
+          username: 'rina_cx',
+          subRole: 'Agent Customer Experience',
+          isOnDuty: true,
+          pendingCount: 2,
+          callbackCount: 0,
+          completedCount: 0,
+          disconnectedCount: 0,
+          sesuaiCount: 0,
+          tidakSesuaiCount: 0,
+          totalAssignedCount: 2,
+        },
+      ],
+    });
+    const distQuerySpy = vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [sampleTicket],
+      totalItems: 1,
+      page: 1,
+      pageSize: 15,
+      totalPages: 1,
+    });
+
+    renderAgentAt('/distribution', readyAgentUser);
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Distribution', level: 1 })).toBeInTheDocument();
+      expect(
+        screen.getByText(/Semua tiket lolos pada batch ini sudah terdistribusi/i),
+      ).toBeInTheDocument();
+      expect(screen.getByText('TKT-100')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/Cari tiket distribusi/i), {
+      target: { value: 'TKT-100' },
+    });
+
+    await waitFor(() => {
+      expect(distQuerySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          batchId: 'cxb_done',
+          scope: 'assigned',
+          q: 'TKT-100',
+        }),
+      );
+    });
+  });
+
+  it('protects previous-day archived batches from re-elimination and removes redundant summary pills in Upload & Eliminasi', async () => {
+    const expiredBatch: CxBatchRecord = {
+      ...sampleBatch,
+      id: 'cxb_yesterday',
+      batchName: 'Batch Kemarin',
+      totalRows: 691,
+      eligibleCount: 691,
+      eliminatedCount: 0,
+      distributedCount: 691,
+      createdAt: new Date(Date.now() - 48 * 3600_000).toISOString(),
+    };
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [expiredBatch] });
+    vi.spyOn(apiClient, 'cxListPresets').mockResolvedValue({ presets: [] });
+    vi.spyOn(apiClient, 'cxGetBatch').mockResolvedValue({
+      batch: expiredBatch,
+      uniqueValues: {},
+    });
+    vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [sampleTicket],
+      totalItems: 1,
+      page: 1,
+      pageSize: 15,
+      totalPages: 1,
+    });
+
+    const expectedDateLabel = formatCxUploadDateLabel(expiredBatch.createdAt);
+
+    renderAgentAt('/upload', readyAgentUser);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Hanya menyimpan tiket terdistribusi/i)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Aturan Eliminasi/i })).not.toBeInTheDocument();
+      expect(screen.queryByText('Total 691')).not.toBeInTheDocument();
+      expect(screen.queryByText('Arsip Harian')).not.toBeInTheDocument();
+      const batchSelect = screen.getByLabelText(/Pilih batch upload/i) as HTMLSelectElement;
+      expect(batchSelect.options[0]?.text).toBe(expectedDateLabel);
+      expect(batchSelect.options[0]?.text).not.toContain('Batch Kemarin');
+    });
+
+    // Delete warning alerts user when distributed agent tickets are inside the batch
+    fireEvent.click(screen.getByRole('button', { name: /Hapus batch/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(/termasuk 691 tiket yang sudah terdistribusi ke agent/i),
+      ).toBeInTheDocument();
+    });
+  });
 });

@@ -401,10 +401,13 @@ export function createCxRoutes(
         .map((f) => f.originalname)
         .join(' + ')
         .slice(0, 250);
-      const defaultBatchName =
-        uploadedFiles.length > 1
-          ? `Combined CX (${uploadedFiles.length} Files) - ${new Date().toISOString().slice(0, 10)}`
-          : uploadedFiles[0]!.originalname.replace(/\.(xlsx|xls|csv|tsv)$/i, '');
+      const uploadDateLabel = new Intl.DateTimeFormat('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'Asia/Jakarta',
+      }).format(new Date());
+      const defaultBatchName = `Upload ${uploadDateLabel}`;
 
       const batchName =
         typeof req.body?.batchName === 'string' && req.body.batchName.trim()
@@ -644,7 +647,8 @@ export function createCxRoutes(
       const callStatus =
         req.query.callStatus === 'pending' ||
         req.query.callStatus === 'callback' ||
-        req.query.callStatus === 'completed'
+        req.query.callStatus === 'completed' ||
+        req.query.callStatus === 'disconnected'
           ? (req.query.callStatus as CxCallStatus)
           : undefined;
       const serviceType =
@@ -746,7 +750,8 @@ export function createCxRoutes(
       const callStatus =
         req.body?.callStatus === 'pending' ||
         req.body?.callStatus === 'callback' ||
-        req.body?.callStatus === 'completed'
+        req.body?.callStatus === 'completed' ||
+        req.body?.callStatus === 'disconnected'
           ? (req.body.callStatus as CxCallStatus)
           : undefined;
 
@@ -785,7 +790,8 @@ export function createCxRoutes(
       const callStatus =
         req.query.callStatus === 'pending' ||
         req.query.callStatus === 'callback' ||
-        req.query.callStatus === 'completed'
+        req.query.callStatus === 'completed' ||
+        req.query.callStatus === 'disconnected'
           ? (req.query.callStatus as CxCallStatus)
           : undefined;
       const serviceType =

@@ -3,6 +3,7 @@ import { ArrowRightLeft, X } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
 import { apiClient, ApiClientError } from '../../services/api/apiClient';
 import type { CxAgentStatus, CxTicketRecord } from '../../types/spreadsheet';
+import { formatSafeCustomerName } from '../../utils/cxLabels';
 
 interface CxReassignModalProps {
   open: boolean;
@@ -41,6 +42,9 @@ export function CxReassignModal({
 
   if (!open || !ticket) return null;
 
+  const isUnassigned = ticket.distributionStatus !== 'assigned';
+  const safeCustomerName = formatSafeCustomerName(ticket);
+
   const handleSubmit = async (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!targetAgentId) return;
@@ -48,14 +52,14 @@ export function CxReassignModal({
     try {
       const res = await apiClient.cxReassignTicket(ticket.id, targetAgentId);
       showToast({
-        title: 'Tiket berhasil di-reassign',
+        title: isUnassigned ? 'Tiket berhasil di-assign' : 'Tiket berhasil di-reassign',
         description: `${res.ticket.ticketNo || `Baris #${res.ticket.rowNumber}`} → ${res.ticket.assignedToName ?? 'Agent CX'}`,
         tone: 'success',
       });
       onReassigned(res.ticket);
       onClose();
     } catch (err) {
-      const msg = err instanceof ApiClientError ? err.message : 'Gagal melakukan reassign.';
+      const msg = err instanceof ApiClientError ? err.message : 'Gagal memindahkan tiket.';
       showToast({ title: 'Gagal', description: msg, tone: 'error' });
     } finally {
       setSubmitting(false);
@@ -80,7 +84,7 @@ export function CxReassignModal({
           <div className="flex items-center gap-2">
             <ArrowRightLeft className="h-4 w-4 text-primary" aria-hidden="true" />
             <h2 id="cx-reassign-title" className="text-sm font-bold text-text-primary">
-              Manual Reassign Tiket
+              {isUnassigned ? 'Assign Tiket ke Agent CX' : 'Manual Reassign Tiket'}
             </h2>
           </div>
           <button
@@ -96,16 +100,17 @@ export function CxReassignModal({
         <form onSubmit={handleSubmit} className="space-y-4 p-5">
           <div className="rounded-lg border border-border bg-background p-3 text-xs">
             <p className="font-semibold text-text-primary">
-              {ticket.ticketNo || `Baris #${ticket.rowNumber}`} — {ticket.customerName || 'Customer'}
+              {ticket.ticketNo || `Baris #${ticket.rowNumber}`}
+              {safeCustomerName ? ` — ${safeCustomerName}` : ''}
             </p>
             <p className="mt-0.5 text-text-secondary">
-              Agent saat ini: <strong className="text-text-primary">{ticket.assignedToName || 'Belum ditugaskan'}</strong>
+              Agent saat ini: <strong className="text-text-primary">{ticket.assignedToName || 'Pool (Belum ditugaskan)'}</strong>
             </p>
           </div>
 
           <div>
             <label htmlFor={selectId} className="mb-1.5 block text-xs font-medium text-slate-600">
-              Pindahkan ke Agent CX *
+              {isUnassigned ? 'Tugaskan ke Agent CX *' : 'Pindahkan ke Agent CX *'}
             </label>
             <select
               id={selectId}
@@ -136,7 +141,13 @@ export function CxReassignModal({
               className="inline-flex min-h-9.5 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
             >
               <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{submitting ? 'Memindahkan…' : 'Simpan Reassign'}</span>
+              <span>
+                {submitting
+                  ? 'Menyimpan…'
+                  : isUnassigned
+                    ? 'Simpan Assign'
+                    : 'Simpan Reassign'}
+              </span>
             </button>
           </div>
         </form>
