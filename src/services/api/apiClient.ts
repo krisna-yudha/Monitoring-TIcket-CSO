@@ -108,8 +108,13 @@ async function requestJson<T>(
       message?: string;
       details?: string;
     };
-    const errCode = errObj.code ?? 'HTTP_ERROR';
-    const errMsg = errObj.message ?? `Permintaan gagal (HTTP ${response.status}).`;
+    const errCode =
+      errObj.code ?? (response.status === 413 ? 'PAYLOAD_TOO_LARGE' : 'HTTP_ERROR');
+    const errMsg =
+      errObj.message ??
+      (response.status === 413
+        ? 'Ukuran file melebihi batas upload server/proxy (HTTP 413). Pastikan client_max_body_size Nginx/proxy cukup besar.'
+        : `Permintaan gagal (HTTP ${response.status}).`);
 
     if (
       token &&
