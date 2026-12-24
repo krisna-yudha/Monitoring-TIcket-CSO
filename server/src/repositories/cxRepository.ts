@@ -3,6 +3,10 @@ import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { chunkByByteBudget, safeRelease, safeRollback } from '../db/database.js';
 import { evaluateCxElimination } from '../services/cxEliminationService.js';
 import type {
+  CxAgentActivityEventType,
+  CxAgentActivityLog,
+  CxAgentActivityTodayStats,
+  CxAgentShiftSession,
   CxAgentStatus,
   CxBatchRecord,
   CxCallOutcome,
@@ -93,6 +97,218 @@ interface CxAgentStatsRowDb extends RowDataPacket {
   sesuai_count: number | string;
   tidak_sesuai_count: number | string;
   total_assigned_count: number | string;
+}
+
+interface CxAgentActivityLogRowDb extends RowDataPacket {
+  id: string;
+  agent_user_id: string;
+  agent_name: string;
+  agent_username: string;
+  event_type: CxAgentActivityEventType;
+  actor_user_id: string | null;
+  actor_name: string | null;
+  note: string | null;
+  created_at: string;
+}
+
+function parseWibDateBound(dateStr: string, boundary: 'start' | 'end'): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!match) return dateStr;
+  const [, y, m, d] = match;
+  const utcMidnight = Date.UTC(Number(y), Number(m) - 1, Number(d));
+  const targetMs =
+    boundary === 'start'
+      ? utcMidnight - WIB_OFFSET_MS
+      : utcMidnight + 24 * 60 * 60 * 1000 - 1 - WIB_OFFSET_MS;
+  return new Date(targetMs).toISOString();
+}
+
+function mapActivityLogRow(r: CxAgentActivityLogRowDb): CxAgentActivityLog {
+  return {
+    id: r.id,
+    agentUserId: r.agent_user_id,
+    agentName: r.agent_name,
+    agentUsername: r.agent_username,
+    eventType: r.event_type,
+    actorUserId: r.actor_user_id ?? null,
+    actorName: r.actor_name ?? null,
+    note: r.note ?? null,
+    createdAt: r.created_at,
+  };
+}
+
+/**
+ * Pairs chronological CX agent activity logs into structured shift sessions showing
+ * exact Login, On-Duty, End Shift, Logout timestamps, and computed shift duration.
+ */
+export function buildCxShiftSessions(
+  logsAsc: CxAgentActivityLog[],
+  activeDutyByAgent: Map<string, boolean>,
+  nowMs: number = Date.now(),
+): CxAgentShiftSession[] {
+  const sorted = [...logsAsc].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const sessions: CxAgentShiftSession[] = [];
+  const openByAgent = new Map<string, CxAgentShiftSession>();
+  const lastClosedByAgent = new Map<string, CxAgentShiftSession>();
+
+  for (const log of sorted) {
+    const uid = log.agentUserId;
+    let draft = openByAgent.get(uid) ?? null;
+
+    if (log.eventType === 'login') {
+      if (draft && !draft.loginAt) {
+        draft.loginAt = log.createdAt;
+        if (!draft.note && log.note) draft.note = log.note;
+      } else {
+        if (draft) {
+          sessions.push(draft);
+        }
+        draft = {
+          id: log.id,
+          agentUserId: uid,
+          agentName: log.agentName,
+          agentUsername: log.agentUsername,
+          isCurrentlyOnDuty: false,
+          status: 'logged_in',
+          loginAt: log.createdAt,
+          onDutyAt: null,
+          endShiftAt: null,
+          logoutAt: null,
+          durationSeconds: null,
+          actorName: log.actorName ?? null,
+          note: log.note ?? null,
+        };
+        openByAgent.set(uid, draft);
+      }
+      continue;
+    }
+
+    if (log.eventType === 'on_duty') {
+      if (draft && !draft.onDutyAt && !draft.endShiftAt) {
+        draft.onDutyAt = log.createdAt;
+        draft.status = 'on_duty';
+        draft.actorName = log.actorName ?? draft.actorName;
+        draft.note = log.note ?? draft.note;
+      } else {
+        if (draft) {
+          sessions.push(draft);
+        }
+        draft = {
+          id: log.id,
+          agentUserId: uid,
+          agentName: log.agentName,
+          agentUsername: log.agentUsername,
+          isCurrentlyOnDuty: false,
+          status: 'on_duty',
+          loginAt: null,
+          onDutyAt: log.createdAt,
+          endShiftAt: null,
+          logoutAt: null,
+          durationSeconds: null,
+          actorName: log.actorName ?? null,
+          note: log.note ?? null,
+        };
+        openByAgent.set(uid, draft);
+      }
+      continue;
+    }
+
+    if (log.eventType === 'end_shift') {
+      if (draft) {
+        draft.endShiftAt = log.createdAt;
+        draft.status = 'ended';
+        draft.actorName = log.actorName ?? draft.actorName;
+        draft.note = log.note ?? draft.note;
+        sessions.push(draft);
+        lastClosedByAgent.set(uid, draft);
+        openByAgent.delete(uid);
+      } else {
+        const closed: CxAgentShiftSession = {
+          id: log.id,
+          agentUserId: uid,
+          agentName: log.agentName,
+          agentUsername: log.agentUsername,
+          isCurrentlyOnDuty: false,
+          status: 'ended',
+          loginAt: null,
+          onDutyAt: null,
+          endShiftAt: log.createdAt,
+          logoutAt: null,
+          durationSeconds: null,
+          actorName: log.actorName ?? null,
+          note: log.note ?? null,
+        };
+        sessions.push(closed);
+        lastClosedByAgent.set(uid, closed);
+      }
+      continue;
+    }
+
+    // eventType === 'logout'
+    if (draft) {
+      draft.logoutAt = log.createdAt;
+      draft.status = 'logged_out';
+      if (!draft.note && log.note) draft.note = log.note;
+      sessions.push(draft);
+      lastClosedByAgent.set(uid, draft);
+      openByAgent.delete(uid);
+    } else {
+      const prevClosed = lastClosedByAgent.get(uid);
+      if (prevClosed && !prevClosed.logoutAt) {
+        prevClosed.logoutAt = log.createdAt;
+      } else {
+        const loggedOut: CxAgentShiftSession = {
+          id: log.id,
+          agentUserId: uid,
+          agentName: log.agentName,
+          agentUsername: log.agentUsername,
+          isCurrentlyOnDuty: false,
+          status: 'logged_out',
+          loginAt: null,
+          onDutyAt: null,
+          endShiftAt: null,
+          logoutAt: log.createdAt,
+          durationSeconds: null,
+          actorName: log.actorName ?? null,
+          note: log.note ?? null,
+        };
+        sessions.push(loggedOut);
+        lastClosedByAgent.set(uid, loggedOut);
+      }
+    }
+  }
+
+  for (const [uid, draft] of openByAgent.entries()) {
+    const active = activeDutyByAgent.get(uid);
+    const isNowOnDuty = Boolean(draft.onDutyAt && (active ?? true));
+    draft.isCurrentlyOnDuty = isNowOnDuty;
+    if (isNowOnDuty) {
+      draft.status = 'on_duty';
+    }
+    sessions.push(draft);
+  }
+
+  for (const s of sessions) {
+    if (s.onDutyAt && s.endShiftAt) {
+      s.durationSeconds = Math.max(
+        0,
+        Math.floor((Date.parse(s.endShiftAt) - Date.parse(s.onDutyAt)) / 1000),
+      );
+    } else if (s.onDutyAt && s.isCurrentlyOnDuty) {
+      s.durationSeconds = Math.max(
+        0,
+        Math.floor((nowMs - Date.parse(s.onDutyAt)) / 1000),
+      );
+    }
+  }
+
+  sessions.sort((a, b) => {
+    const ta = a.endShiftAt ?? a.logoutAt ?? a.onDutyAt ?? a.loginAt ?? '';
+    const tb = b.endShiftAt ?? b.logoutAt ?? b.onDutyAt ?? b.loginAt ?? '';
+    return tb.localeCompare(ta);
+  });
+
+  return sessions;
 }
 
 const DEFAULT_ELIMINATION_CONFIG: CxEliminationConfig = {
@@ -1488,6 +1704,208 @@ export class CxRepository {
         tidakSesuai: Number(row.na_tidak_sesuai ?? 0),
       },
       agents,
+    };
+  }
+
+  async recordAgentActivity(input: {
+    agentUserId: string;
+    agentName: string;
+    agentUsername: string;
+    eventType: CxAgentActivityEventType;
+    actorUserId?: string | null;
+    actorName?: string | null;
+    note?: string | null;
+    createdAt?: string;
+  }): Promise<CxAgentActivityLog> {
+    const id = `cxl_${crypto.randomBytes(6).toString('hex')}`;
+    const createdAt = input.createdAt ?? new Date().toISOString();
+    const actorUserId = input.actorUserId ?? input.agentUserId;
+    const actorName = input.actorName ?? input.agentName;
+    const note = input.note?.trim().slice(0, 250) || null;
+
+    await this.pool.query(
+      `INSERT INTO cx_agent_activity_logs (
+        id, agent_user_id, agent_name, agent_username, event_type,
+        actor_user_id, actor_name, note, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        input.agentUserId,
+        input.agentName.slice(0, 120),
+        input.agentUsername.slice(0, 80),
+        input.eventType,
+        actorUserId,
+        actorName ? actorName.slice(0, 120) : null,
+        note,
+        createdAt,
+      ],
+    );
+
+    return {
+      id,
+      agentUserId: input.agentUserId,
+      agentName: input.agentName,
+      agentUsername: input.agentUsername,
+      eventType: input.eventType,
+      actorUserId,
+      actorName,
+      note,
+      createdAt,
+    };
+  }
+
+  async listAgentActivityLogs(filters?: {
+    agentUserId?: string;
+    eventType?: CxAgentActivityEventType;
+    dateFrom?: string;
+    dateTo?: string;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<{
+    items: CxAgentActivityLog[];
+    totalItems: number;
+    page: number;
+    pageSize: number;
+    totalPages: number;
+    todayStats: CxAgentActivityTodayStats;
+    shifts: CxAgentShiftSession[];
+    shiftsTotalItems: number;
+    shiftsTotalPages: number;
+  }> {
+    const pageSize = Math.max(1, Math.min(100, filters?.pageSize ?? 25));
+    const baseClauses: string[] = [];
+    const baseParams: unknown[] = [];
+
+    if (filters?.agentUserId) {
+      baseClauses.push('agent_user_id = ?');
+      baseParams.push(filters.agentUserId);
+    }
+    if (filters?.dateFrom) {
+      baseClauses.push('created_at >= ?');
+      baseParams.push(parseWibDateBound(filters.dateFrom, 'start'));
+    }
+    if (filters?.dateTo) {
+      baseClauses.push('created_at <= ?');
+      baseParams.push(parseWibDateBound(filters.dateTo, 'end'));
+    }
+
+    const clauses = [...baseClauses];
+    const params = [...baseParams];
+
+    if (filters?.eventType) {
+      clauses.push('event_type = ?');
+      params.push(filters.eventType);
+    }
+    if (filters?.q?.trim()) {
+      const like = `%${filters.q.trim().toLowerCase()}%`;
+      clauses.push(
+        "(LOWER(agent_name) LIKE ? OR LOWER(agent_username) LIKE ? OR LOWER(COALESCE(actor_name, '')) LIKE ? OR LOWER(COALESCE(note, '')) LIKE ?)",
+      );
+      params.push(like, like, like, like);
+    }
+
+    const baseWhereSql = baseClauses.length > 0 ? `WHERE ${baseClauses.join(' AND ')}` : '';
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const todayCutoffIso = getJakartaDayCutoffIso();
+
+    const [[countRows], [todayRows], [shiftRawRows], [agentDutyRows]] = await Promise.all([
+      this.pool.query<Array<RowDataPacket & { cnt: number }>>(
+        `SELECT COUNT(*) AS cnt FROM cx_agent_activity_logs ${whereSql}`,
+        params,
+      ),
+      this.pool.query<
+        Array<
+          RowDataPacket & {
+            login_cnt: number | string;
+            on_duty_cnt: number | string;
+            end_shift_cnt: number | string;
+            logout_cnt: number | string;
+          }
+        >
+      >(
+        `SELECT
+          COALESCE(SUM(CASE WHEN event_type = 'login' THEN 1 ELSE 0 END), 0) AS login_cnt,
+          COALESCE(SUM(CASE WHEN event_type = 'on_duty' THEN 1 ELSE 0 END), 0) AS on_duty_cnt,
+          COALESCE(SUM(CASE WHEN event_type = 'end_shift' THEN 1 ELSE 0 END), 0) AS end_shift_cnt,
+          COALESCE(SUM(CASE WHEN event_type = 'logout' THEN 1 ELSE 0 END), 0) AS logout_cnt
+         FROM cx_agent_activity_logs
+         WHERE created_at >= ?`,
+        [todayCutoffIso],
+      ),
+      this.pool.query<CxAgentActivityLogRowDb[]>(
+        `SELECT * FROM cx_agent_activity_logs ${baseWhereSql} ORDER BY created_at ASC LIMIT 2000`,
+        baseParams,
+      ),
+      this.pool.query<Array<RowDataPacket & { id: string; is_on_duty: number }>>(
+        "SELECT id, is_on_duty FROM users WHERE role = 'agent'",
+      ),
+    ]);
+
+    const totalItems = Number(countRows[0]?.cnt ?? 0);
+    const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+    const requestedPage = Math.max(1, filters?.page ?? 1);
+    const page = Math.min(totalPages, requestedPage);
+    const offset = (page - 1) * pageSize;
+
+    const [rows] = await this.pool.query<CxAgentActivityLogRowDb[]>(
+      `SELECT * FROM cx_agent_activity_logs
+       ${whereSql}
+       ORDER BY created_at DESC
+       LIMIT ? OFFSET ?`,
+      [...params, pageSize, offset],
+    );
+
+    const activeDutyByAgent = new Map<string, boolean>(
+      agentDutyRows.map((a) => [a.id, Boolean(a.is_on_duty)]),
+    );
+    let shifts = buildCxShiftSessions(
+      shiftRawRows.map(mapActivityLogRow),
+      activeDutyByAgent,
+    );
+
+    if (filters?.eventType) {
+      shifts = shifts.filter((s) => {
+        if (filters.eventType === 'login') return Boolean(s.loginAt);
+        if (filters.eventType === 'on_duty') return Boolean(s.onDutyAt);
+        if (filters.eventType === 'end_shift') return Boolean(s.endShiftAt);
+        if (filters.eventType === 'logout') return Boolean(s.logoutAt);
+        return true;
+      });
+    }
+    if (filters?.q?.trim()) {
+      const needle = filters.q.trim().toLowerCase();
+      shifts = shifts.filter(
+        (s) =>
+          s.agentName.toLowerCase().includes(needle) ||
+          s.agentUsername.toLowerCase().includes(needle) ||
+          (s.actorName ?? '').toLowerCase().includes(needle) ||
+          (s.note ?? '').toLowerCase().includes(needle),
+      );
+    }
+
+    const shiftsTotalItems = shifts.length;
+    const shiftsTotalPages = Math.max(1, Math.ceil(shiftsTotalItems / pageSize));
+    const shiftPage = Math.min(shiftsTotalPages, requestedPage);
+    const shiftOffset = (shiftPage - 1) * pageSize;
+    const pagedShifts = shifts.slice(shiftOffset, shiftOffset + pageSize);
+
+    const today = todayRows[0];
+    return {
+      items: rows.map(mapActivityLogRow),
+      totalItems,
+      page,
+      pageSize,
+      totalPages,
+      todayStats: {
+        loginCount: Number(today?.login_cnt ?? 0),
+        onDutyCount: Number(today?.on_duty_cnt ?? 0),
+        endShiftCount: Number(today?.end_shift_cnt ?? 0),
+        logoutCount: Number(today?.logout_cnt ?? 0),
+      },
+      shifts: pagedShifts,
+      shiftsTotalItems,
+      shiftsTotalPages,
     };
   }
 }

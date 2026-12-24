@@ -8,6 +8,7 @@ import type { Pool, PoolConnection } from 'mysql2/promise';
 import {
   CxRepository,
   CxRepositoryError,
+  buildCxShiftSessions,
   getJakartaDayCutoffIso,
 } from '../repositories/cxRepository.js';
 import type { SpreadsheetRepository } from '../repositories/spreadsheetRepository.js';
@@ -23,6 +24,8 @@ import {
 } from '../services/cxExcelService.js';
 import { SpreadsheetSyncService } from '../services/spreadsheetSyncService.js';
 import type {
+  CxAgentActivityEventType,
+  CxAgentActivityLog,
   CxBatchRecord,
   CxColumnMapping,
   CxDashboardSummary,
@@ -154,6 +157,7 @@ function createCxTestEnv() {
   const batches = new Map<string, CxBatchRecord>();
   const tickets = new Map<string, CxTicketRecord>();
   const presets = new Map<string, CxEliminationPreset>();
+  const activityLogs: CxAgentActivityLog[] = [];
 
   const listAgentStatuses = async () => {
     return Array.from(users.values())
@@ -521,6 +525,73 @@ function createCxTestEnv() {
           ).length,
         },
         agents: await listAgentStatuses(),
+      };
+    },
+    async recordAgentActivity(input: {
+      agentUserId: string;
+      agentName: string;
+      agentUsername: string;
+      eventType: CxAgentActivityEventType;
+      actorUserId?: string | null;
+      actorName?: string | null;
+      note?: string | null;
+    }) {
+      const log: CxAgentActivityLog = {
+        id: `cxl_${activityLogs.length + 1}`,
+        agentUserId: input.agentUserId,
+        agentName: input.agentName,
+        agentUsername: input.agentUsername,
+        eventType: input.eventType,
+        actorUserId: input.actorUserId ?? input.agentUserId,
+        actorName: input.actorName ?? input.agentName,
+        note: input.note ?? null,
+        createdAt: new Date().toISOString(),
+      };
+      activityLogs.unshift(log);
+      return log;
+    },
+    async listAgentActivityLogs(filters?: {
+      agentUserId?: string;
+      eventType?: CxAgentActivityEventType;
+      q?: string;
+    }) {
+      let items = [...activityLogs];
+      if (filters?.agentUserId) {
+        items = items.filter((l) => l.agentUserId === filters.agentUserId);
+      }
+      if (filters?.eventType) {
+        items = items.filter((l) => l.eventType === filters.eventType);
+      }
+      if (filters?.q?.trim()) {
+        const needle = filters.q.trim().toLowerCase();
+        items = items.filter(
+          (l) =>
+            l.agentName.toLowerCase().includes(needle) ||
+            l.agentUsername.toLowerCase().includes(needle) ||
+            (l.note ?? '').toLowerCase().includes(needle),
+        );
+      }
+      const activeDutyByAgent = new Map(
+        Array.from(users.values())
+          .filter((i) => i.user.role === 'agent')
+          .map((i) => [i.user.id, i.user.isOnDuty]),
+      );
+      const shifts = buildCxShiftSessions(activityLogs, activeDutyByAgent);
+      return {
+        items,
+        totalItems: items.length,
+        page: 1,
+        pageSize: 25,
+        totalPages: 1,
+        todayStats: {
+          loginCount: activityLogs.filter((l) => l.eventType === 'login').length,
+          onDutyCount: activityLogs.filter((l) => l.eventType === 'on_duty').length,
+          endShiftCount: activityLogs.filter((l) => l.eventType === 'end_shift').length,
+          logoutCount: activityLogs.filter((l) => l.eventType === 'logout').length,
+        },
+        shifts,
+        shiftsTotalItems: shifts.length,
+        shiftsTotalPages: 1,
       };
     },
   } as unknown as CxRepository;
@@ -1025,6 +1096,122 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     expect(csvExport.text).toContain('Berapa lama petugas datang setelah pelaporan disampaikan?');
     expect(csvExport.text).toContain('2 hari');
     expect(csvExport.text).toContain('Perlu tindak lanjut NS (Outbound call)');
+
+    // Agent 1 cannot read Admin activity logs (403); Agent 2 triggers explicit end_shift & Agent 1 logout auto end-shift
+    const blockedAgentLogs = await request(app)
+      .get('/api/cx/agent-logs')
+      .set('Authorization', `Bearer ${agent1Token}`);
+    expect(blockedAgentLogs.status).toBe(403);
+
+    await request(app)
+      .patch('/api/cx/duty')
+      .set('Authorization', `Bearer ${agent2Token}`)
+      .send({ isOnDuty: false });
+
+    // Agent 1 was still On-Duty when logging out -> automatically set Off-Duty & logged as end_shift
+    await request(app)
+      .post('/api/auth/logout')
+      .set('Authorization', `Bearer ${agent1Token}`);
+
+    const adminLogs = await request(app)
+      .get('/api/cx/agent-logs')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminLogs.status).toBe(200);
+    expect(adminLogs.body.todayStats.loginCount).toBe(2);
+    expect(adminLogs.body.todayStats.onDutyCount).toBe(2);
+    expect(adminLogs.body.todayStats.endShiftCount).toBe(2);
+    expect(
+      adminLogs.body.items.some(
+        (item: CxAgentActivityLog) =>
+          item.agentUserId === 'usr_agent_1' &&
+          item.eventType === 'end_shift' &&
+          item.note === 'End shift otomatis saat logout',
+      ),
+    ).toBe(true);
+    expect(
+      adminLogs.body.items.some(
+        (item: CxAgentActivityLog) =>
+          item.agentUserId === 'usr_agent_2' && item.eventType === 'on_duty',
+      ),
+    ).toBe(true);
+    expect(adminLogs.body.shifts).toHaveLength(2);
+    expect(
+      adminLogs.body.shifts.every(
+        (s: { loginAt: string | null; onDutyAt: string | null; endShiftAt: string | null }) =>
+          Boolean(s.loginAt && s.onDutyAt && s.endShiftAt),
+      ),
+    ).toBe(true);
+
+    // Pure shift pairing calculates exact duration and open On-Duty sessions across agents
+    const activeMap = new Map<string, boolean>([
+      ['usr_agent_1', false],
+      ['usr_agent_2', true],
+    ]);
+    const paired = buildCxShiftSessions(
+      [
+        {
+          id: 'l1',
+          agentUserId: 'usr_agent_1',
+          agentName: 'Agent Satu',
+          agentUsername: 'agent1',
+          eventType: 'login',
+          actorUserId: 'usr_agent_1',
+          actorName: 'Agent Satu',
+          note: null,
+          createdAt: '2026-12-25T01:00:00.000Z', // 08:00 WIB
+        },
+        {
+          id: 'l2',
+          agentUserId: 'usr_agent_1',
+          agentName: 'Agent Satu',
+          agentUsername: 'agent1',
+          eventType: 'on_duty',
+          actorUserId: 'usr_agent_1',
+          actorName: 'Agent Satu',
+          note: 'Mulai On-Duty',
+          createdAt: '2026-12-25T01:05:00.000Z', // 08:05 WIB
+        },
+        {
+          id: 'l3',
+          agentUserId: 'usr_agent_1',
+          agentName: 'Agent Satu',
+          agentUsername: 'agent1',
+          eventType: 'end_shift',
+          actorUserId: 'usr_agent_1',
+          actorName: 'Agent Satu',
+          note: 'Selesai',
+          createdAt: '2026-12-25T03:20:00.000Z', // 10:20 WIB (2j 15m = 8100s)
+        },
+        {
+          id: 'l4',
+          agentUserId: 'usr_agent_2',
+          agentName: 'Agent Dua',
+          agentUsername: 'agent2',
+          eventType: 'on_duty',
+          actorUserId: 'usr_agent_2',
+          actorName: 'Agent Dua',
+          note: 'Shift Siang',
+          createdAt: '2026-12-25T04:00:00.000Z', // 11:00 WIB
+        },
+      ],
+      activeMap,
+      Date.parse('2026-12-25T05:00:00.000Z'), // 12:00 WIB
+    );
+
+    expect(paired).toHaveLength(2);
+    const activeShift = paired.find((s) => s.agentUserId === 'usr_agent_2')!;
+    const endedShift = paired.find((s) => s.agentUserId === 'usr_agent_1')!;
+    expect(activeShift.status).toBe('on_duty');
+    expect(activeShift.isCurrentlyOnDuty).toBe(true);
+    expect(activeShift.onDutyAt).toBe('2026-12-25T04:00:00.000Z');
+    expect(activeShift.endShiftAt).toBeNull();
+    expect(activeShift.durationSeconds).toBe(3600);
+
+    expect(endedShift.status).toBe('ended');
+    expect(endedShift.loginAt).toBe('2026-12-25T01:00:00.000Z');
+    expect(endedShift.onDutyAt).toBe('2026-12-25T01:05:00.000Z');
+    expect(endedShift.endShiftAt).toBe('2026-12-25T03:20:00.000Z');
+    expect(endedShift.durationSeconds).toBe(8100);
   });
 
   it('purges previous-WIB-day eliminated & unassigned tickets while keeping distributed tickets intact', async () => {

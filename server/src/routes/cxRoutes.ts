@@ -204,10 +204,28 @@ export function createCxRoutes(
         });
         return;
       }
+      const previous = await userRepo.findById(req.user.sub);
       const user = await userRepo.updateDutyStatus(req.user.sub, req.body.isOnDuty);
       if (!user) {
         res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Akun tidak ditemukan.' } });
         return;
+      }
+      if (previous && previous.isOnDuty !== req.body.isOnDuty && cxRepo.recordAgentActivity) {
+        try {
+          await cxRepo.recordAgentActivity({
+            agentUserId: user.id,
+            agentName: user.name,
+            agentUsername: user.username,
+            eventType: req.body.isOnDuty ? 'on_duty' : 'end_shift',
+            actorUserId: user.id,
+            actorName: user.name,
+            note: req.body.isOnDuty
+              ? 'Mulai On-Duty (Ready Akun)'
+              : 'Mengakhiri shift (Off-Duty)',
+          });
+        } catch {
+          // Do not block duty transition on audit log write failures.
+        }
       }
       res.json({ user });
     } catch (err) {
@@ -241,6 +259,32 @@ export function createCxRoutes(
         return;
       }
       const user = await userRepo.updateDutyStatus(targetId, req.body.isOnDuty);
+      if (user && targetUser.isOnDuty !== req.body.isOnDuty && cxRepo.recordAgentActivity) {
+        try {
+          const actorUser =
+            req.user?.sub && req.user.sub !== targetId
+              ? await userRepo.findById(req.user.sub)
+              : user;
+          const byAdmin = req.user?.sub !== targetId;
+          await cxRepo.recordAgentActivity({
+            agentUserId: user.id,
+            agentName: user.name,
+            agentUsername: user.username,
+            eventType: req.body.isOnDuty ? 'on_duty' : 'end_shift',
+            actorUserId: req.user?.sub ?? user.id,
+            actorName: actorUser?.name ?? req.user?.username ?? user.name,
+            note: byAdmin
+              ? req.body.isOnDuty
+                ? 'On-Duty diaktifkan oleh Admin'
+                : 'End shift ditetapkan oleh Admin'
+              : req.body.isOnDuty
+                ? 'Mulai On-Duty (Ready Akun)'
+                : 'Mengakhiri shift (Off-Duty)',
+          });
+        } catch {
+          // Ignore non-critical activity log write error.
+        }
+      }
       res.json({ user });
     } catch (err) {
       next(err);
@@ -855,6 +899,42 @@ export function createCxRoutes(
       const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined;
       const summary = await cxRepo.getDashboardSummary({ batchId, dateFrom, dateTo });
       res.json({ summary });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Admin Agent Login / On-Duty / End Shift Logs ---
+  router.get('/agent-logs', requireRole('admin'), async (req, res, next) => {
+    try {
+      const agentUserId =
+        typeof req.query.agentUserId === 'string' && req.query.agentUserId.trim()
+          ? req.query.agentUserId.trim()
+          : undefined;
+      const rawEvent = typeof req.query.eventType === 'string' ? req.query.eventType : '';
+      const eventType =
+        rawEvent === 'login' ||
+        rawEvent === 'on_duty' ||
+        rawEvent === 'end_shift' ||
+        rawEvent === 'logout'
+          ? rawEvent
+          : undefined;
+      const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined;
+      const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined;
+      const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const page = Number(req.query.page ?? 1);
+      const pageSize = Number(req.query.pageSize ?? 25);
+
+      const logs = await cxRepo.listAgentActivityLogs({
+        agentUserId,
+        eventType,
+        dateFrom,
+        dateTo,
+        q,
+        page: Number.isFinite(page) ? page : 1,
+        pageSize: Number.isFinite(pageSize) ? pageSize : 25,
+      });
+      res.json(logs);
     } catch (err) {
       next(err);
     }

@@ -340,3 +340,40 @@ export interface CxDashboardSummary {
   };
   agents: CxAgentStatus[];
 }
+
+export type CxAgentActivityEventType = 'login' | 'on_duty' | 'end_shift' | 'logout';
+
+export interface CxAgentActivityLog {
+  id: string;
+  agentUserId: string;
+  agentName: string;
+  agentUsername: string;
+  eventType: CxAgentActivityEventType;
+  actorUserId: string | null;
+  actorName: string | null;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface CxAgentActivityTodayStats {
+  loginCount: number;
+  onDutyCount: number;
+  endShiftCount: number;
+  logoutCount: number;
+}
+
+export interface CxAgentShiftSession {
+  id: string;
+  agentUserId: string;
+  agentName: string;
+  agentUsername: string;
+  isCurrentlyOnDuty: boolean;
+  status: 'on_duty' | 'ended' | 'logged_in' | 'logged_out';
+  loginAt: string | null;
+  onDutyAt: string | null;
+  endShiftAt: string | null;
+  logoutAt: string | null;
+  durationSeconds: number | null;
+  actorName: string | null;
+  note: string | null;
+}

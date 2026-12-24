@@ -2,10 +2,15 @@ import { Router } from 'express';
 import type { ServerConfig } from '../config/env.js';
 import { createAuthMiddleware, type AuthenticatedRequest } from '../middleware/authMiddleware.js';
 import { createRateLimiter } from '../middleware/rateLimitMiddleware.js';
+import type { CxRepository } from '../repositories/cxRepository.js';
 import type { UserRepository } from '../repositories/userRepository.js';
 import { signAuthToken, verifyPassword } from '../services/authService.js';
 
-export function createAuthRoutes(userRepo: UserRepository, config: ServerConfig): Router {
+export function createAuthRoutes(
+  userRepo: UserRepository,
+  config: ServerConfig,
+  cxRepo?: CxRepository,
+): Router {
   const router = Router();
   const requireAuth = createAuthMiddleware(config.authSecret, userRepo);
   const loginLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
@@ -46,6 +51,24 @@ export function createAuthRoutes(userRepo: UserRepository, config: ServerConfig)
         return;
       }
 
+      if (found.user.role === 'agent' && cxRepo?.recordAgentActivity) {
+        try {
+          await cxRepo.recordAgentActivity({
+            agentUserId: found.user.id,
+            agentName: found.user.name,
+            agentUsername: found.user.username,
+            eventType: 'login',
+            actorUserId: found.user.id,
+            actorName: found.user.name,
+            note: found.user.isOnDuty
+              ? 'Login ke sistem (status Ready Akun aktif)'
+              : 'Login ke sistem',
+          });
+        } catch {
+          // Activity log failure should not block login.
+        }
+      }
+
       const token = signAuthToken(found.user, config.authSecret, config.tokenTtlHours);
       res.json({
         token,
@@ -75,8 +98,36 @@ export function createAuthRoutes(userRepo: UserRepository, config: ServerConfig)
     }
   });
 
-  router.post('/logout', requireAuth, (_req, res) => {
-    res.json({ ok: true });
+  router.post('/logout', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (req.user?.role === 'agent') {
+        const current = await userRepo.findById(req.user.sub);
+        if (current) {
+          const wasOnDuty = Boolean(current.isOnDuty);
+          if (wasOnDuty) {
+            await userRepo.updateDutyStatus(current.id, false);
+          }
+          if (cxRepo?.recordAgentActivity) {
+            try {
+              await cxRepo.recordAgentActivity({
+                agentUserId: current.id,
+                agentName: current.name,
+                agentUsername: current.username,
+                eventType: wasOnDuty ? 'end_shift' : 'logout',
+                actorUserId: current.id,
+                actorName: current.name,
+                note: wasOnDuty ? 'End shift otomatis saat logout' : 'Keluar dari sistem',
+              });
+            } catch {
+              // Ignore logging failures on logout.
+            }
+          }
+        }
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
   });
 
   return router;

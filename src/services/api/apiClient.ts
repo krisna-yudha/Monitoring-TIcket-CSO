@@ -1,6 +1,10 @@
 import type {
   AuthUser,
   CsvTransportMode,
+  CxAgentActivityEventType,
+  CxAgentActivityLog,
+  CxAgentActivityTodayStats,
+  CxAgentShiftSession,
   CxAgentStatus,
   CxBatchRecord,
   CxCallOutcome,
@@ -586,6 +590,36 @@ export const apiClient = {
     return requestJson<{ summary: CxDashboardSummary }>(
       `/api/cx/dashboard${qs ? `?${qs}` : ''}`,
     );
+  },
+  cxListAgentLogs(params?: {
+    agentUserId?: string;
+    eventType?: CxAgentActivityEventType;
+    dateFrom?: string;
+    dateTo?: string;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }) {
+    const query = new URLSearchParams();
+    if (params?.agentUserId) query.set('agentUserId', params.agentUserId);
+    if (params?.eventType) query.set('eventType', params.eventType);
+    if (params?.dateFrom) query.set('dateFrom', params.dateFrom);
+    if (params?.dateTo) query.set('dateTo', params.dateTo);
+    if (params?.q) query.set('q', params.q);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.pageSize) query.set('pageSize', String(params.pageSize));
+    const qs = query.toString();
+    return requestJson<{
+      items: CxAgentActivityLog[];
+      totalItems: number;
+      page: number;
+      pageSize: number;
+      totalPages: number;
+      todayStats: CxAgentActivityTodayStats;
+      shifts?: CxAgentShiftSession[];
+      shiftsTotalItems?: number;
+      shiftsTotalPages?: number;
+    }>(`/api/cx/agent-logs${qs ? `?${qs}` : ''}`);
   },
   cxExportResults(format: 'xlsx' | 'csv', params: CxTicketQueryParams = {}) {
     const query = new URLSearchParams(buildCxTicketQueryString(params));

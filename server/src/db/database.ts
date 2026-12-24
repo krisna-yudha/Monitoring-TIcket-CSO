@@ -1,4 +1,5 @@
-import mysql, { type Pool, type PoolConnection } from 'mysql2/promise';
+import crypto from 'node:crypto';
+import mysql, { type Pool, type PoolConnection, type RowDataPacket } from 'mysql2/promise';
 import type { ServerConfig } from '../config/env.js';
 import { hashPassword } from '../services/authService.js';
 
@@ -310,6 +311,54 @@ export function createDatabaseHandle(config: ServerConfig): DatabaseHandle {
         updated_at VARCHAR(40) NOT NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS cx_agent_activity_logs (
+        id VARCHAR(64) PRIMARY KEY,
+        agent_user_id VARCHAR(64) NOT NULL,
+        agent_name VARCHAR(120) NOT NULL,
+        agent_username VARCHAR(80) NOT NULL,
+        event_type ENUM('login', 'on_duty', 'end_shift', 'logout') NOT NULL,
+        actor_user_id VARCHAR(64) NULL,
+        actor_name VARCHAR(120) NULL,
+        note VARCHAR(255) NULL,
+        created_at VARCHAR(40) NOT NULL,
+        INDEX idx_cx_agent_logs_time (created_at),
+        INDEX idx_cx_agent_logs_agent (agent_user_id, created_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    const [onDutyNoLogAgents] = await conn.query<
+      Array<RowDataPacket & { id: string; name: string; username: string; updated_at: string }>
+    >(
+      `SELECT u.id, u.name, u.username, u.updated_at
+       FROM users u
+       WHERE u.role = 'agent'
+         AND u.is_active = 1
+         AND u.is_on_duty = 1
+         AND NOT EXISTS (
+           SELECT 1 FROM cx_agent_activity_logs l WHERE l.agent_user_id = u.id
+         )`,
+    );
+    for (const ag of onDutyNoLogAgents) {
+      const logId = `cxl_${crypto.randomBytes(6).toString('hex')}`;
+      await conn.query(
+        `INSERT INTO cx_agent_activity_logs (
+          id, agent_user_id, agent_name, agent_username, event_type,
+          actor_user_id, actor_name, note, created_at
+        ) VALUES (?, ?, ?, ?, 'on_duty', ?, ?, ?, ?)`,
+        [
+          logId,
+          ag.id,
+          ag.name,
+          ag.username,
+          ag.id,
+          ag.name,
+          'On-Duty aktif (tercatat otomatis)',
+          ag.updated_at || new Date().toISOString(),
+        ],
+      );
+    }
 
     const [answerColRows] = await conn.query(
       `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS

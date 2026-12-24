@@ -195,6 +195,10 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       expect(screen.getByText(/Akun Anda Belum Ready \(Belum On-Duty\)/i)).toBeInTheDocument();
       expect(screen.getByRole('img', { name: /Donut chart status CX/i })).toBeInTheDocument();
       expect(screen.getByText('Keluhan vs New Activation')).toBeInTheDocument();
+      expect(
+        screen.getByRole('img', { name: /Grafik batang vertikal aktivitas call agent CX/i }),
+      ).toBeInTheDocument();
+      expect(screen.getAllByTitle('Belum Call: 1').length).toBeGreaterThan(0);
       expect(screen.getByText(/Tersaring:/i)).toBeInTheDocument();
       expect(screen.queryByText(/1\. Upload & Eliminasi/i)).not.toBeInTheDocument();
     });
@@ -1396,6 +1400,160 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       expect(
         screen.getByText(/termasuk 691 tiket yang sudah terdistribusi ke agent/i),
       ).toBeInTheDocument();
+    });
+  });
+
+  it('displays Agent CX Login, On-Duty, and End Shift logs in Admin Monitoring CX', async () => {
+    const adminUser: AuthUser = {
+      id: 'usr_admin_logs',
+      name: 'Administrator',
+      username: 'admin',
+      role: 'admin',
+      subRole: null,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [sampleBatch] });
+    vi.spyOn(apiClient, 'cxGetAgents').mockResolvedValue({
+      agents: [
+        {
+          id: 'usr_agent_1',
+          name: 'Rina CX',
+          username: 'rina_cx',
+          subRole: 'Agent Customer Experience',
+          isOnDuty: true,
+          pendingCount: 1,
+          callbackCount: 0,
+          completedCount: 0,
+          disconnectedCount: 0,
+          sesuaiCount: 0,
+          tidakSesuaiCount: 0,
+          totalAssignedCount: 1,
+        },
+      ],
+    });
+    vi.spyOn(apiClient, 'cxGetDashboard').mockResolvedValue({
+      summary: {
+        totalUploaded: 2,
+        totalEligible: 2,
+        totalEliminated: 0,
+        totalUnassigned: 1,
+        totalDistributed: 1,
+        pendingCount: 1,
+        callbackCount: 0,
+        completedCount: 0,
+        disconnectedCount: 0,
+        sesuaiCount: 0,
+        tidakSesuaiCount: 0,
+        keluhanStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
+        newActivationStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
+        agents: [],
+      },
+    });
+    const logsSpy = vi.spyOn(apiClient, 'cxListAgentLogs').mockResolvedValue({
+      items: [
+        {
+          id: 'cxl_2',
+          agentUserId: 'usr_agent_1',
+          agentName: 'Rina CX',
+          agentUsername: 'rina_cx',
+          eventType: 'on_duty',
+          actorUserId: 'usr_agent_1',
+          actorName: 'Rina CX',
+          note: 'Mulai On-Duty (Ready Akun)',
+          createdAt: '2026-12-25T01:00:00.000Z',
+        },
+        {
+          id: 'cxl_1',
+          agentUserId: 'usr_agent_1',
+          agentName: 'Rina CX',
+          agentUsername: 'rina_cx',
+          eventType: 'end_shift',
+          actorUserId: 'usr_agent_1',
+          actorName: 'Rina CX',
+          note: 'Mengakhiri shift (Off-Duty)',
+          createdAt: '2026-12-25T03:15:00.000Z',
+        },
+      ],
+      totalItems: 2,
+      page: 1,
+      pageSize: 25,
+      totalPages: 1,
+      todayStats: {
+        loginCount: 1,
+        onDutyCount: 1,
+        endShiftCount: 1,
+        logoutCount: 0,
+      },
+      shifts: [
+        {
+          id: 'shift_2',
+          agentUserId: 'usr_agent_1',
+          agentName: 'Rina CX',
+          agentUsername: 'rina_cx',
+          isCurrentlyOnDuty: true,
+          status: 'on_duty',
+          loginAt: '2026-12-25T04:00:00.000Z',
+          onDutyAt: '2026-12-25T04:05:00.000Z',
+          endShiftAt: null,
+          logoutAt: null,
+          durationSeconds: 3600,
+          actorName: 'Rina CX',
+          note: 'Mulai On-Duty (Ready Akun)',
+        },
+        {
+          id: 'shift_1',
+          agentUserId: 'usr_agent_1',
+          agentName: 'Rina CX',
+          agentUsername: 'rina_cx',
+          isCurrentlyOnDuty: false,
+          status: 'ended',
+          loginAt: '2026-12-25T00:55:00.000Z',
+          onDutyAt: '2026-12-25T01:00:00.000Z',
+          endShiftAt: '2026-12-25T03:15:00.000Z',
+          logoutAt: null,
+          durationSeconds: 8100,
+          actorName: 'Rina CX',
+          note: 'Mengakhiri shift (Off-Duty)',
+        },
+      ],
+      shiftsTotalItems: 2,
+      shiftsTotalPages: 1,
+    });
+
+    renderAgentAt('/cx-monitoring', adminUser);
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: /Log Login & Shift Agent/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Log Login & Shift Agent/i }));
+
+    // Default Rekap Shift view shows Login, On-Duty, End Shift timestamps and durations side-by-side
+    await waitFor(() => {
+      expect(logsSpy).toHaveBeenCalled();
+      expect(screen.getByText('Ready Akun Saat Ini')).toBeInTheDocument();
+      expect(screen.getByText('08:00:00 WIB')).toBeInTheDocument();
+      expect(screen.getByText('10:15:00 WIB')).toBeInTheDocument();
+      expect(screen.getByText('2j 15m')).toBeInTheDocument();
+      expect(screen.getByText('Masih On-Duty')).toBeInTheDocument();
+    });
+
+    // Switch to Log Detail view shows per-event raw audit rows
+    fireEvent.click(screen.getByRole('button', { name: /Log Detail/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Mengakhiri shift (Off-Duty)')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/Filter jenis aktivitas/i), {
+      target: { value: 'end_shift' },
+    });
+    await waitFor(() => {
+      expect(logsSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ eventType: 'end_shift' }),
+      );
     });
   });
 });

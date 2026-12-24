@@ -48,7 +48,7 @@ export function createApp(deps: AppDependencies) {
     });
   });
 
-  app.use('/api/auth', createAuthRoutes(deps.userRepo, deps.config));
+  app.use('/api/auth', createAuthRoutes(deps.userRepo, deps.config, deps.cxRepo));
   app.use('/api/users', createUserRoutes(deps.userRepo, deps.config));
   if (deps.cxRepo) {
     app.use('/api/cx', createCxRoutes(deps.cxRepo, deps.userRepo, deps.config));
