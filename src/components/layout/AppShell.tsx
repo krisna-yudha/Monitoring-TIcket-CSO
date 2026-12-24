@@ -40,7 +40,7 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Monitoring CX',
     mobileLabel: 'CX',
     icon: Headphones,
-    description: 'Pantau KPI, hasil pengisian call, dan status On-Duty tim Agent Customer Experience',
+    description: 'Pantau KPI, hasil pengisian call, dan status Ready Akun tim Agent Customer Experience',
   },
   {
     to: '/viewer',

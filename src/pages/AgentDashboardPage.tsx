@@ -13,6 +13,7 @@ import {
   Headphones,
   Inbox,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   PanelLeftClose,
@@ -59,7 +60,7 @@ const CX_NAV_ITEMS: CxNavItem[] = [
     label: 'Distribution',
     mobileLabel: 'Distribusi',
     icon: Send,
-    description: 'Bagi tiket ke Agent On-Duty & reassign',
+    description: 'Bagi rata tiket ke akun Ready',
   },
   {
     subPath: '/bucket',
@@ -76,6 +77,42 @@ const CX_NAV_ITEMS: CxNavItem[] = [
     description: 'Rekap hasil kerja tim & ekspor laporan',
   },
 ];
+
+function CxReadyGate({
+  onActivate,
+  loading,
+}: {
+  onActivate: () => void;
+  loading: boolean;
+}) {
+  return (
+    <section
+      role="region"
+      aria-label="Validasi status Ready Akun"
+      className="flex flex-col items-center justify-center rounded-xl border border-amber-200 bg-white px-6 py-12 text-center shadow-xs"
+    >
+      <div className="flex h-12 w-12 items-center justify-center rounded-full bg-amber-100 text-amber-700">
+        <Lock className="h-6 w-6" aria-hidden="true" />
+      </div>
+      <h2 className="mt-4 text-base font-bold text-text-primary">
+        Akun Anda Belum Ready (Belum On-Duty)
+      </h2>
+      <p className="mt-1.5 max-w-md text-xs leading-relaxed text-text-secondary sm:text-sm">
+        Aktifkan status <strong className="text-text-primary">Ready Akun</strong> terlebih dahulu
+        sebelum mengerjakan Upload &amp; Eliminasi, Distribution, Bucket Saya, maupun Hasil Pengisian.
+      </p>
+      <button
+        type="button"
+        onClick={onActivate}
+        disabled={loading}
+        className="mt-5 inline-flex min-h-10 items-center gap-2 rounded-lg bg-emerald-600 px-5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-60 sm:text-sm"
+      >
+        <Power className="h-4 w-4" aria-hidden="true" />
+        <span>{loading ? 'Mengaktifkan…' : 'Aktifkan Ready Akun Sekarang'}</span>
+      </button>
+    </section>
+  );
+}
 
 export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
   const { pathname } = useLocation();
@@ -102,6 +139,7 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
     }) ?? CX_NAV_ITEMS[0];
 
   const subRoleLabel = user?.subRole?.trim() || 'Agent Customer Experience';
+  const isAgentNotReady = user?.role === 'agent' && !user.isOnDuty;
 
   const handleToggleDuty = async () => {
     if (!user || user.role !== 'agent') return;
@@ -113,7 +151,7 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
         prev ? { ...prev, isOnDuty: res.user.isOnDuty } : prev,
       );
       showToast({
-        title: res.user.isOnDuty ? 'Status Anda sekarang On-Duty' : 'Status Anda sekarang Off-Duty',
+        title: res.user.isOnDuty ? 'Status akun Anda Ready' : 'Status akun Anda Belum Ready',
         description: res.user.isOnDuty
           ? 'Akun Anda aktif menerima distribusi tiket baru.'
           : 'Akun Anda dikecualikan sementara dari distribusi otomatis.',
@@ -190,7 +228,17 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
                 }
               >
                 <Icon className="h-4.5 w-4.5 shrink-0" aria-hidden="true" />
-                {!sidebarCollapsed ? <span className="truncate">{item.label}</span> : null}
+                {!sidebarCollapsed ? (
+                  <>
+                    <span className="flex-1 truncate">{item.label}</span>
+                    {isAgentNotReady && item.subPath !== '' ? (
+                      <Lock
+                        className="h-3.5 w-3.5 shrink-0 text-amber-500"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </>
+                ) : null}
               </NavLink>
             );
           })}
@@ -260,7 +308,10 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
                     }
                   >
                     <Icon className="h-4.5 w-4.5 shrink-0" aria-hidden="true" />
-                    <span>{item.label}</span>
+                    <span className="flex-1">{item.label}</span>
+                    {isAgentNotReady && item.subPath !== '' ? (
+                      <Lock className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden="true" />
+                    ) : null}
                   </NavLink>
                 );
               })}
@@ -310,7 +361,7 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
                     className={`h-3.5 w-3.5 ${user.isOnDuty ? 'text-success' : 'text-slate-400'}`}
                     aria-hidden="true"
                   />
-                  <span>{user.isOnDuty ? 'On-Duty' : 'Off-Duty'}</span>
+                  <span>{user.isOnDuty ? 'Ready Akun' : 'Belum Ready'}</span>
                 </button>
               ) : null}
 
@@ -360,11 +411,79 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
           </div>
 
           <Routes>
-            <Route index element={<CxOverviewPanel />} />
-            <Route path="upload" element={<CxUploadEliminationPage basePath={basePath} />} />
-            <Route path="distribution" element={<CxDistributionPage basePath={basePath} />} />
-            <Route path="bucket" element={<CxBucketPage />} />
-            <Route path="results" element={<CxResultsPage />} />
+            <Route
+              index
+              element={
+                <div className="space-y-4">
+                  {isAgentNotReady ? (
+                    <div
+                      role="status"
+                      className="flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50/80 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                        <div className="text-xs text-amber-900">
+                          <p className="font-bold">Akun Anda Belum Ready (Belum On-Duty)</p>
+                          <p className="text-amber-800">
+                            Aktifkan Ready Akun terlebih dahulu agar dapat membuka Upload &amp; Eliminasi, Distribution, Bucket Saya, Hasil Pengisian, dan menerima distribusi tiket.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleDuty()}
+                        disabled={togglingDuty}
+                        className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
+                      >
+                        <Power className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{togglingDuty ? 'Mengaktifkan…' : 'Aktifkan Ready Akun'}</span>
+                      </button>
+                    </div>
+                  ) : null}
+                  <CxOverviewPanel />
+                </div>
+              }
+            />
+            <Route
+              path="upload"
+              element={
+                isAgentNotReady ? (
+                  <CxReadyGate onActivate={() => void handleToggleDuty()} loading={togglingDuty} />
+                ) : (
+                  <CxUploadEliminationPage basePath={basePath} />
+                )
+              }
+            />
+            <Route
+              path="distribution"
+              element={
+                isAgentNotReady ? (
+                  <CxReadyGate onActivate={() => void handleToggleDuty()} loading={togglingDuty} />
+                ) : (
+                  <CxDistributionPage basePath={basePath} />
+                )
+              }
+            />
+            <Route
+              path="bucket"
+              element={
+                isAgentNotReady ? (
+                  <CxReadyGate onActivate={() => void handleToggleDuty()} loading={togglingDuty} />
+                ) : (
+                  <CxBucketPage />
+                )
+              }
+            />
+            <Route
+              path="results"
+              element={
+                isAgentNotReady ? (
+                  <CxReadyGate onActivate={() => void handleToggleDuty()} loading={togglingDuty} />
+                ) : (
+                  <CxResultsPage />
+                )
+              }
+            />
             <Route path="*" element={<Navigate to={basePath || '/'} replace />} />
           </Routes>
         </main>

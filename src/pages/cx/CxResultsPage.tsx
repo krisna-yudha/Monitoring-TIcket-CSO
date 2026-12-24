@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { CxCallFormModal } from '../../components/cx/CxCallFormModal';
 import { CxReassignModal } from '../../components/cx/CxReassignModal';
+import { CxTicketDetailModal } from '../../components/cx/CxTicketDetailModal';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -33,6 +34,7 @@ import {
   CX_CONFORMITY_META,
   CX_SERVICE_TYPE_LABELS,
   downloadBlobFile,
+  formatSafeCustomerName,
 } from '../../utils/cxLabels';
 import { formatDateTime, formatNumber } from '../../utils/formatters';
 
@@ -60,6 +62,7 @@ export function CxResultsPage() {
   const [exporting, setExporting] = useState<'xlsx' | 'csv' | null>(null);
 
   const [selectedTicket, setSelectedTicket] = useState<CxTicketRecord | null>(null);
+  const [detailTicket, setDetailTicket] = useState<CxTicketRecord | null>(null);
   const [reassignTarget, setReassignTarget] = useState<CxTicketRecord | null>(null);
 
   const loadMeta = useCallback(async () => {
@@ -353,11 +356,11 @@ export function CxResultsPage() {
               <thead className="border-b border-border bg-slate-50 text-[11px] font-semibold uppercase text-slate-600">
                 <tr>
                   <th className="px-4 py-2.5">Tiket &amp; Customer</th>
-                  <th className="px-3 py-2.5">Agent CX</th>
+                  <th className="px-3 py-2.5">Agent CX &amp; SBU</th>
                   <th className="px-3 py-2.5">Layanan</th>
                   <th className="px-3 py-2.5">Panggilan</th>
-                  <th className="px-3 py-2.5">Kesesuaian</th>
-                  <th className="px-3 py-2.5">Temuan / Catatan</th>
+                  <th className="px-3 py-2.5">Hasil Survei / Kesesuaian</th>
+                  <th className="px-3 py-2.5">Temuan / Catatan &amp; NS</th>
                   <th className="px-3 py-2.5">Waktu</th>
                   <th className="px-4 py-2.5 text-right">Aksi</th>
                 </tr>
@@ -365,25 +368,31 @@ export function CxResultsPage() {
               <tbody className="divide-y divide-border">
                 {tickets.map((t) => {
                   const editable = canEditTicket(t);
+                  const ans = t.formAnswers;
                   return (
                     <tr
                       key={t.id}
-                      onClick={() => setSelectedTicket(t)}
+                      onClick={() => setDetailTicket(t)}
                       className="cursor-pointer hover:bg-primary/4"
                     >
                       <td className="px-4 py-2.5">
                         <p className="font-mono font-semibold text-primary">
                           {t.ticketNo || `#${t.rowNumber}`}
                         </p>
-                        <p className="font-medium text-text-primary">{t.customerName || '—'}</p>
+                        <p className="font-medium text-text-primary">
+                          {formatSafeCustomerName(t) || '—'}
+                        </p>
                         <p className="font-mono text-[11px] text-text-secondary">
-                          {t.customerPhone || ''}
+                          {ans?.noTelepon || t.customerPhone || ''}
                         </p>
                       </td>
                       <td className="px-3 py-2.5">
                         <p className="font-semibold text-text-primary">
                           {t.assignedToName || '—'}
                         </p>
+                        {ans?.sbu ? (
+                          <p className="text-[11px] font-medium text-slate-600">{ans.sbu}</p>
+                        ) : null}
                         <p className="text-[11px] text-text-secondary">{t.batchName || ''}</p>
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
@@ -411,28 +420,62 @@ export function CxResultsPage() {
                           ) : null}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        {t.conformityStatus ? (
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                              CX_CONFORMITY_META[t.conformityStatus].badgeClass
-                            }`}
-                          >
-                            {CX_CONFORMITY_META[t.conformityStatus].label}
-                          </span>
-                        ) : (
-                          '—'
-                        )}
+                      <td className="px-3 py-2.5">
+                        <div className="space-y-1">
+                          {t.conformityStatus ? (
+                            <span
+                              className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                CX_CONFORMITY_META[t.conformityStatus].badgeClass
+                              }`}
+                            >
+                              {CX_CONFORMITY_META[t.conformityStatus].label}
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                          {ans?.kondisiInternet ? (
+                            <p className="text-[11px] font-medium text-text-primary">
+                              {ans.kondisiInternet}
+                            </p>
+                          ) : null}
+                          {ans?.statusKelengkapan || ans?.csatScore !== undefined ? (
+                            <p className="text-[11px] text-text-secondary">
+                              {[
+                                ans?.statusKelengkapan ? `Survei: ${ans.statusKelengkapan}` : '',
+                                ans?.csatScore !== undefined ? `CSAT ${ans.csatScore}` : '',
+                                ans?.npsScore !== undefined ? `NPS ${ans.npsScore}` : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' • ')}
+                            </p>
+                          ) : null}
+                        </div>
                       </td>
-                      <td className="max-w-64 px-3 py-2.5">
+                      <td className="max-w-72 px-3 py-2.5">
                         {t.discrepancyReason ? (
                           <p className="font-medium text-danger">{t.discrepancyReason}</p>
                         ) : null}
                         {t.agentNotes ? (
-                          <p className="line-clamp-2 text-[11px] text-text-secondary">
+                          <p className="line-clamp-2 text-[11px] text-text-primary">
                             {t.agentNotes}
                           </p>
-                        ) : !t.discrepancyReason ? (
+                        ) : null}
+                        {ans?.waktuDihubungi ? (
+                          <p className="text-[11px] text-amber-700">
+                            Hubungi lagi: {ans.waktuDihubungi}
+                          </p>
+                        ) : null}
+                        {ans?.kontakAlternatif ? (
+                          <p className="text-[11px] text-slate-600">
+                            Kontak lain: {ans.kontakAlternatif}
+                          </p>
+                        ) : null}
+                        {ans?.tindakLanjutNs?.length ? (
+                          <p className="text-[10px] font-medium text-text-secondary">
+                            {ans.tindakLanjutNs.join('; ')}
+                          </p>
+                        ) : null}
+                        {!t.discrepancyReason && !t.agentNotes && !ans?.tindakLanjutNs?.length ? (
                           <span className="text-slate-300">—</span>
                         ) : null}
                       </td>
@@ -445,7 +488,11 @@ export function CxResultsPage() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setSelectedTicket(t);
+                              if (editable) {
+                                setSelectedTicket(t);
+                              } else {
+                                setDetailTicket(t);
+                              }
                             }}
                             className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-primary hover:bg-slate-50"
                           >
@@ -509,6 +556,14 @@ export function CxResultsPage() {
           </div>
         </section>
       )}
+
+      <CxTicketDetailModal
+        open={Boolean(detailTicket)}
+        ticket={detailTicket}
+        columns={detailTicket ? (columnsByBatch.get(detailTicket.batchId) ?? []) : []}
+        showSubmittedSummary={true}
+        onClose={() => setDetailTicket(null)}
+      />
 
       <CxCallFormModal
         open={Boolean(selectedTicket)}

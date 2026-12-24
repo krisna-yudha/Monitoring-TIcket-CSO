@@ -11,6 +11,7 @@ import type {
   CxDistributionMode,
   CxEliminationConfig,
   CxEliminationPreset,
+  CxGangguanFormAnswers,
   CxServiceType,
   CxTicketRecord,
   DashboardMonitoringConfig,
@@ -140,6 +141,12 @@ export interface CxUploadPreviewResponse {
   activeSheetName: string;
   columns: SpreadsheetColumn[];
   suggestedMapping: CxColumnMapping;
+  suggestedEliminationConfig?: CxEliminationConfig;
+  suggestedEliminationSummary?: {
+    totalRows: number;
+    eligibleCount: number;
+    eliminatedCount: number;
+  };
   totalRows: number;
   previewRows: Array<{ rowNumber: number; cells: Record<string, string> }>;
   uniqueValues: Record<string, string[]>;
@@ -548,6 +555,7 @@ export const apiClient = {
       discrepancyReason?: string | null;
       agentNotes?: string | null;
       callbackAt?: string | null;
+      formAnswers?: CxGangguanFormAnswers | null;
     },
   ) {
     return requestJson<{ ticket: CxTicketRecord }>(

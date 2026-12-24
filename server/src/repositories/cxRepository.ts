@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
+import { chunkByByteBudget, safeRelease, safeRollback } from '../db/database.js';
 import { evaluateCxElimination } from '../services/cxEliminationService.js';
 import type {
   CxAgentStatus,
@@ -12,6 +13,7 @@ import type {
   CxDistributionMode,
   CxEliminationConfig,
   CxEliminationPreset,
+  CxGangguanFormAnswers,
   CxServiceType,
   CxTicketRecord,
   SpreadsheetColumn,
@@ -60,6 +62,7 @@ interface CxTicketRowDb extends RowDataPacket {
   discrepancy_reason: string | null;
   agent_notes: string | null;
   callback_at: string | null;
+  form_answers_json?: string | null;
   form_submitted_at: string | null;
   form_updated_at: string | null;
   form_updated_by_user_id: string | null;
@@ -120,11 +123,14 @@ function extractMappedFields(cells: Record<string, string>, mapping: CxColumnMap
   const val = (key?: string | null) => {
     if (!key) return null;
     const trimmed = (cells[key] ?? '').trim();
-    return trimmed || null;
+    return trimmed && trimmed !== '-' ? trimmed : null;
   };
+  const rawName = val(mapping.customerNameKey);
+  const safeName =
+    rawName && !/^0x[0-9a-f]{16,}/i.test(rawName) ? rawName.slice(0, 180) : null;
   return {
     ticketNo: val(mapping.ticketNoKey)?.slice(0, 120) ?? null,
-    customerName: val(mapping.customerNameKey)?.slice(0, 180) ?? null,
+    customerName: safeName,
     customerPhone: val(mapping.customerPhoneKey)?.slice(0, 80) ?? null,
     sourceCategory: val(mapping.categoryKey)?.slice(0, 120) ?? null,
     sourceDate: val(mapping.dateKey)?.slice(0, 80) ?? null,
@@ -180,6 +186,7 @@ function mapTicket(row: CxTicketRowDb): CxTicketRecord {
     discrepancyReason: row.discrepancy_reason,
     agentNotes: row.agent_notes,
     callbackAt: row.callback_at,
+    formAnswers: safeJsonParse<CxGangguanFormAnswers | null>(row.form_answers_json, null),
     formSubmittedAt: row.form_submitted_at,
     formUpdatedAt: row.form_updated_at,
     formUpdatedByUserId: row.form_updated_by_user_id,
@@ -255,29 +262,38 @@ export class CxRepository {
         ],
       );
 
-      for (let i = 0; i < evaluated.rows.length; i += BATCH_INSERT_SIZE) {
-        const chunk = evaluated.rows.slice(i, i + BATCH_INSERT_SIZE);
+      const preparedRows = evaluated.rows.map((item) => {
+        const ticketId = `cxt_${crypto.randomBytes(7).toString('hex')}`;
+        const cellsJson = JSON.stringify(item.cells);
+        const searchText = buildSearchText(item.cells);
+        const mapped = extractMappedFields(item.cells, input.columnMapping);
+        const reason = item.eliminationReason ? item.eliminationReason.slice(0, 250) : null;
+        const estimatedBytes =
+          Buffer.byteLength(cellsJson, 'utf8') + Buffer.byteLength(searchText, 'utf8') + 512;
+        return { item, ticketId, cellsJson, searchText, mapped, reason, estimatedBytes };
+      });
+
+      const chunks = chunkByByteBudget(preparedRows, (entry) => entry.estimatedBytes);
+      for (const chunk of chunks) {
         const placeholders = chunk
           .map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
           .join(', ');
         const params: unknown[] = [];
 
-        for (const item of chunk) {
-          const ticketId = `cxt_${crypto.randomBytes(7).toString('hex')}`;
-          const mapped = extractMappedFields(item.cells, input.columnMapping);
+        for (const entry of chunk) {
           params.push(
-            ticketId,
+            entry.ticketId,
             batchId,
-            item.rowNumber,
-            JSON.stringify(item.cells),
-            buildSearchText(item.cells),
-            mapped.ticketNo,
-            mapped.customerName,
-            mapped.customerPhone,
-            mapped.sourceCategory,
-            mapped.sourceDate,
-            item.isEliminated ? 1 : 0,
-            item.eliminationReason,
+            entry.item.rowNumber,
+            entry.cellsJson,
+            entry.searchText,
+            entry.mapped.ticketNo,
+            entry.mapped.customerName,
+            entry.mapped.customerPhone,
+            entry.mapped.sourceCategory,
+            entry.mapped.sourceDate,
+            entry.item.isEliminated ? 1 : 0,
+            entry.reason,
             'unassigned',
             'pending',
             now,
@@ -299,10 +315,10 @@ export class CxRepository {
 
       await dbConn.commit();
     } catch (err) {
-      await dbConn.rollback();
+      await safeRollback(dbConn);
       throw err;
     } finally {
-      dbConn.release();
+      safeRelease(dbConn);
     }
 
     const created = await this.getBatchById(batchId);
@@ -482,7 +498,7 @@ export class CxRepository {
             mapped.sourceCategory,
             mapped.sourceDate,
             isEliminated ? 1 : 0,
-            eliminationReason,
+            eliminationReason ? eliminationReason.slice(0, 250) : null,
             now,
             item.id,
           ],
@@ -507,10 +523,10 @@ export class CxRepository {
 
       await dbConn.commit();
     } catch (err) {
-      await dbConn.rollback();
+      await safeRollback(dbConn);
       throw err;
     } finally {
-      dbConn.release();
+      safeRelease(dbConn);
     }
 
     const updated = await this.getBatchById(batchId);
@@ -761,10 +777,10 @@ export class CxRepository {
 
       await dbConn.commit();
     } catch (err) {
-      await dbConn.rollback();
+      await safeRollback(dbConn);
       throw err;
     } finally {
-      dbConn.release();
+      safeRelease(dbConn);
     }
 
     const updatedBatch = await this.getBatchById(input.batchId);
@@ -842,10 +858,10 @@ export class CxRepository {
 
       await dbConn.commit();
     } catch (err) {
-      await dbConn.rollback();
+      await safeRollback(dbConn);
       throw err;
     } finally {
-      dbConn.release();
+      safeRelease(dbConn);
     }
 
     const updated = await this.getTicketById(ticketId);
@@ -936,8 +952,17 @@ export class CxRepository {
       params.push(filters.conformityStatus);
     }
     if (filters.category?.trim()) {
-      clauses.push("LOWER(COALESCE(t.source_category, '')) = LOWER(?)");
-      params.push(filters.category.trim());
+      const cat = filters.category.trim().toLowerCase();
+      const activationSqlExpr =
+        "(LOWER(COALESCE(t.source_category, '')) LIKE '%aktivasi%' OR LOWER(COALESCE(t.source_category, '')) LIKE '%activation%' OR LOWER(COALESCE(t.source_category, '')) LIKE '%psb%' OR LOWER(COALESCE(t.source_category, '')) LIKE '%pasang%' OR LOWER(COALESCE(t.source_category, '')) LIKE '%instalasi%' OR LOWER(t.cells_json) LIKE '%\"col_0\":\"installation list\"%')";
+      if (cat === 'aktivasi' || cat === 'new_activation') {
+        clauses.push(`(t.service_type = 'new_activation' OR (t.service_type IS NULL AND ${activationSqlExpr}))`);
+      } else if (cat === 'gangguan' || cat === 'keluhan') {
+        clauses.push(`(t.service_type = 'keluhan' OR (t.service_type IS NULL AND NOT ${activationSqlExpr}))`);
+      } else {
+        clauses.push("LOWER(COALESCE(t.source_category, '')) = LOWER(?)");
+        params.push(filters.category.trim());
+      }
     }
     if (filters.dateFrom) {
       clauses.push('COALESCE(t.form_submitted_at, t.assigned_at, t.created_at) >= ?');
@@ -1084,6 +1109,7 @@ export class CxRepository {
       discrepancyReason?: string | null;
       agentNotes?: string | null;
       callbackAt?: string | null;
+      formAnswers?: CxGangguanFormAnswers | null;
     },
     actor: { userId: string; role: 'admin' | 'cso' | 'agent' },
   ): Promise<CxTicketRecord> {
@@ -1123,6 +1149,9 @@ export class CxRepository {
     const discrepancyReason = payload.discrepancyReason?.trim() || null;
     const agentNotes = payload.agentNotes?.trim() || null;
     const callbackAt = payload.callbackAt?.trim() || null;
+    const nextFormAnswers =
+      payload.formAnswers !== undefined ? payload.formAnswers : (existing.formAnswers ?? null);
+    const formAnswersJson = nextFormAnswers ? JSON.stringify(nextFormAnswers) : null;
 
     await this.pool.query(
       `UPDATE cx_tickets
@@ -1133,6 +1162,7 @@ export class CxRepository {
            discrepancy_reason = ?,
            agent_notes = ?,
            callback_at = ?,
+           form_answers_json = ?,
            form_submitted_at = ?,
            form_updated_at = ?,
            form_updated_by_user_id = ?,
@@ -1146,6 +1176,7 @@ export class CxRepository {
         discrepancyReason,
         agentNotes,
         callbackAt,
+        formAnswersJson,
         submittedAt,
         now,
         actor.userId,

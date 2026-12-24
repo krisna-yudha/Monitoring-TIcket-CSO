@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
+import { chunkByByteBudget, safeRelease, safeRollback } from '../db/database.js';
 import type {
   ConnectionStatus,
   CsvTransportMode,
@@ -80,8 +81,6 @@ interface DashboardConfigRowDb extends RowDataPacket {
   layout_mode: 'split' | 'single';
   panels_json: string;
 }
-
-const BATCH_INSERT_SIZE = 400;
 
 export class SpreadsheetRepository {
   constructor(private readonly pool: Pool) {}
@@ -425,21 +424,26 @@ export class SpreadsheetRepository {
         [params.spreadsheetRefId, params.worksheetKey],
       );
 
-      const rows = params.data.rows;
-      for (let i = 0; i < rows.length; i += BATCH_INSERT_SIZE) {
-        const slice = rows.slice(i, i + BATCH_INSERT_SIZE);
+      const prepared = params.data.rows.map((r) => {
+        const searchText = Object.values(r.cells).join(' ').toLowerCase();
+        const cellsJson = JSON.stringify(r.cells);
+        const estimatedBytes =
+          Buffer.byteLength(searchText, 'utf8') + Buffer.byteLength(cellsJson, 'utf8') + 256;
+        return { r, searchText, cellsJson, estimatedBytes };
+      });
+      const slices = chunkByByteBudget(prepared, (entry) => entry.estimatedBytes);
+      for (const slice of slices) {
         const placeholders = slice.map(() => '(?, ?, ?, ?, ?, ?, ?)').join(', ');
         const values: unknown[] = [];
-        for (const r of slice) {
-          const searchText = Object.values(r.cells).join(' ').toLowerCase();
+        for (const entry of slice) {
           values.push(
             params.spreadsheetRefId,
             params.worksheetKey,
-            r.__rowId,
-            r.__rowNumber,
-            r.__timestampMs ?? null,
-            searchText,
-            JSON.stringify(r.cells),
+            entry.r.__rowId,
+            entry.r.__rowNumber,
+            entry.r.__timestampMs ?? null,
+            entry.searchText,
+            entry.cellsJson,
           );
         }
         await dbConn.query(
@@ -452,10 +456,10 @@ export class SpreadsheetRepository {
 
       await dbConn.commit();
     } catch (err) {
-      await dbConn.rollback();
+      await safeRollback(dbConn);
       throw err;
     } finally {
-      dbConn.release();
+      safeRelease(dbConn);
     }
   }
 

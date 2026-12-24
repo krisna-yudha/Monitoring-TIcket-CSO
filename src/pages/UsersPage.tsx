@@ -192,7 +192,7 @@ export function UsersPage() {
       const res = await apiClient.cxSetAgentDuty(target.id, !target.isOnDuty);
       setUsers((prev) => prev.map((u) => (u.id === target.id ? res.user : u)));
       showToast({
-        title: res.user.isOnDuty ? 'Agent di-set On-Duty' : 'Agent di-set Off-Duty',
+        title: res.user.isOnDuty ? 'Agent di-set Ready Akun' : 'Agent di-set Belum Ready',
         description: res.user.name,
         tone: 'info',
       });
@@ -262,7 +262,7 @@ export function UsersPage() {
               className={`h-3.5 w-3.5 ${u.isOnDuty ? 'text-success' : 'text-slate-400'}`}
               aria-hidden="true"
             />
-            <span>{u.isOnDuty ? 'Set Off-Duty' : 'Set On-Duty'}</span>
+            <span>{u.isOnDuty ? 'Set Belum Ready' : 'Set Ready Akun'}</span>
           </button>
         ) : null}
 
@@ -415,7 +415,7 @@ export function UsersPage() {
                               : 'bg-slate-100 text-slate-600'
                           }`}
                         >
-                          {u.isOnDuty ? 'On-Duty' : 'Off-Duty'}
+                          {u.isOnDuty ? 'Ready Akun' : 'Belum Ready'}
                         </span>
                       ) : null}
                       {!u.isActive ? (
@@ -486,7 +486,7 @@ export function UsersPage() {
                                   : 'bg-slate-100 text-slate-600'
                               }`}
                             >
-                              {u.isOnDuty ? 'On-Duty' : 'Off-Duty'}
+                              {u.isOnDuty ? 'Ready Akun' : 'Belum Ready'}
                             </span>
                           ) : null}
                         </div>

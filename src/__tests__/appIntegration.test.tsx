@@ -463,7 +463,7 @@ describe('Application Integration Flows', () => {
         screen.getByRole('heading', { name: 'Dashboard CX', level: 1 }),
       ).toBeInTheDocument();
     });
-    expect(screen.getByRole('button', { name: /Off-Duty/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Belum Ready/i })).toBeInTheDocument();
     expect(screen.getAllByText('Budi CX').length).toBeGreaterThan(0);
     expect(screen.queryByRole('link', { name: /Panel Admin/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/TIKET ESKALASI/i)).not.toBeInTheDocument();

@@ -21,7 +21,10 @@ import type {
   CxDistributionMode,
   CxTicketRecord,
 } from '../../types/spreadsheet';
-import { CX_CALL_STATUS_META } from '../../utils/cxLabels';
+import {
+  CX_CALL_STATUS_META,
+  formatSafeCustomerName,
+} from '../../utils/cxLabels';
 import { formatDateTime, formatNumber } from '../../utils/formatters';
 
 export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
@@ -173,7 +176,7 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
     try {
       const res = await apiClient.cxToggleDuty(true);
       updateCurrentUser((prev) => (prev ? { ...prev, isOnDuty: res.user.isOnDuty } : prev));
-      showToast({ title: 'Status Anda sekarang On-Duty', tone: 'success' });
+      showToast({ title: 'Status akun Anda sekarang Ready', tone: 'success' });
       await loadMeta();
     } catch (err) {
       const msg = err instanceof ApiClientError ? err.message : 'Gagal mengubah status Duty.';
@@ -215,7 +218,7 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
       <section className="rounded-xl border border-border bg-white p-4 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-bold text-text-primary">
-            Pengaturan Distribusi ({onDutyAgents.length}/{agents.length} On-Duty)
+            Pengaturan Distribusi ({onDutyAgents.length}/{agents.length} Ready Akun)
           </h2>
           <div className="flex items-center gap-2">
             {activeBatch && activeBatch.distributedCount > 0 ? (
@@ -283,7 +286,7 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
                 <div className="grid grid-cols-3 gap-2">
                   {(
                     [
-                      { id: 'round_robin', label: 'Merata Penuh' },
+                      { id: 'round_robin', label: 'Bagi Sama Rata' },
                       { id: 'global_quota', label: 'Kuota Global' },
                       { id: 'per_agent_quota', label: 'Kuota Per-Agent' },
                     ] as const
@@ -325,7 +328,7 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
             <div className="rounded-xl border border-border bg-background/70 p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-text-secondary">
-                  Target Agent On-Duty
+                  Target Akun Ready
                 </span>
                 {onDutyAgents.length > 0 ? (
                   <button
@@ -346,21 +349,21 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
 
               {user?.role === 'agent' && !user.isOnDuty ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  <span>Status Anda saat ini Off-Duty.</span>
+                  <span>Akun wajib Ready terlebih dahulu sebelum menerima distribusi.</span>
                   <button
                     type="button"
                     onClick={() => void handleSelfOnDuty()}
                     className="inline-flex h-7.5 items-center gap-1 rounded-md bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700"
                   >
                     <Power className="h-3 w-3" aria-hidden="true" />
-                    <span>Aktifkan On-Duty</span>
+                    <span>Aktifkan Ready Akun</span>
                   </button>
                 </div>
               ) : null}
 
               {onDutyAgents.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-border bg-white p-3 text-center text-xs text-text-secondary">
-                  Belum ada Agent CX yang On-Duty.
+                  Belum ada akun yang berstatus Ready. Wajib Ready Akun terlebih dahulu.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -392,9 +395,9 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
                             </p>
                             <p className="text-[11px] text-text-secondary tabular-nums">
                               {agent.isOnDuty ? (
-                                <span className="font-medium text-success">On-Duty</span>
+                                <span className="font-medium text-success">Ready Akun</span>
                               ) : (
-                                'Off-Duty'
+                                'Belum Ready'
                               )}{' '}
                               • Bucket: {agent.totalAssignedCount}
                             </p>
@@ -510,7 +513,9 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
                         {t.ticketNo || `#${t.rowNumber}`}
                       </td>
                       <td className="px-3 py-2.5">
-                        <p className="font-medium text-text-primary">{t.customerName || '—'}</p>
+                        <p className="font-medium text-text-primary">
+                          {formatSafeCustomerName(t) || '—'}
+                        </p>
                         <p className="text-[11px] text-text-secondary">{t.customerPhone || ''}</p>
                       </td>
                       <td className="px-3 py-2.5 text-text-secondary">{t.sourceCategory || '—'}</td>

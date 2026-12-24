@@ -4,6 +4,7 @@ import type { AuthTokenPayload, UserRecord, UserRole } from '../types/domain.js'
 
 export interface AuthenticatedRequest extends Request {
   user?: AuthTokenPayload;
+  isOnDuty?: boolean;
 }
 
 export interface AuthUserLookup {
@@ -63,6 +64,7 @@ export function createAuthMiddleware(authSecret: string, userRepo?: AuthUserLook
           role: dbUser.role,
           subRole: dbUser.subRole,
         };
+        req.isOnDuty = dbUser.isOnDuty;
       } catch (err) {
         next(err);
         return;

@@ -8,10 +8,12 @@ import {
 } from '../middleware/authMiddleware.js';
 import { CxRepository, CxRepositoryError } from '../repositories/cxRepository.js';
 import type { UserRepository } from '../repositories/userRepository.js';
-import type { Request } from 'express';
+import type { NextFunction, Request, Response } from 'express';
+import { evaluateCxElimination } from '../services/cxEliminationService.js';
 import {
   buildCxResultsCsv,
   buildCxResultsWorkbook,
+  buildDefaultFrdEliminationConfig,
   combineParsedExcelWorksheets,
   parseXlsxBuffer,
 } from '../services/cxExcelService.js';
@@ -22,8 +24,28 @@ import type {
   CxConformityStatus,
   CxDistributionMode,
   CxEliminationConfig,
+  CxGangguanFormAnswers,
   CxServiceType,
 } from '../types/domain.js';
+
+function normalizeFormAnswers(raw: unknown): CxGangguanFormAnswers | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  const cleaned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (k === 'tindakLanjutNs' && Array.isArray(v)) {
+      cleaned[k] = v.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+    } else if (typeof v === 'string') {
+      const trimmed = v.trim();
+      if (trimmed) cleaned[k] = trimmed;
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      cleaned[k] = v;
+    }
+  }
+  return Object.keys(cleaned).length > 0 ? (cleaned as CxGangguanFormAnswers) : null;
+}
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
@@ -136,6 +158,24 @@ export function createCxRoutes(
 
   router.use(requireAuth, requireRole('agent', 'admin'));
 
+  const requireAgentReady = (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    if (req.user?.role === 'agent' && !req.isOnDuty) {
+      res.status(403).json({
+        error: {
+          code: 'AGENT_NOT_READY',
+          message:
+            'Akun Anda berstatus Belum Ready (Off-Duty). Aktifkan Ready Akun terlebih dahulu untuk melakukan pekerjaan CX.',
+        },
+      });
+      return;
+    }
+    next();
+  };
+
   // --- Duty & Agent Statuses ---
   router.get('/agents', async (req, res, next) => {
     try {
@@ -210,6 +250,7 @@ export function createCxRoutes(
   // --- Upload Preview & Batches ---
   router.post(
     '/upload/preview',
+    requireAgentReady,
     uploadFields,
     async (req: AuthenticatedRequest, res, next) => {
       try {
@@ -285,6 +326,13 @@ export function createCxRoutes(
           .join(' + ')
           .slice(0, 250);
 
+        const suggestedEliminationConfig = buildDefaultFrdEliminationConfig(combined.columns);
+        const suggestedEliminationSummary = evaluateCxElimination(
+          combined.rows,
+          combined.columns,
+          suggestedEliminationConfig,
+        );
+
         res.json({
           fileName: combinedFileName,
           files: fileSummaries,
@@ -292,6 +340,12 @@ export function createCxRoutes(
           activeSheetName: combined.activeSheetName,
           columns: combined.columns,
           suggestedMapping: combined.suggestedMapping,
+          suggestedEliminationConfig,
+          suggestedEliminationSummary: {
+            totalRows: suggestedEliminationSummary.totalRows,
+            eligibleCount: suggestedEliminationSummary.eligibleCount,
+            eliminatedCount: suggestedEliminationSummary.eliminatedCount,
+          },
           totalRows: combined.rows.length,
           previewRows,
           uniqueValues,
@@ -302,7 +356,7 @@ export function createCxRoutes(
     },
   );
 
-  router.post('/batches', uploadFields, async (req: AuthenticatedRequest, res, next) => {
+  router.post('/batches', requireAgentReady, uploadFields, async (req: AuthenticatedRequest, res, next) => {
     try {
       if (!req.user) {
         res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
@@ -388,7 +442,7 @@ export function createCxRoutes(
     }
   });
 
-  router.get('/batches/:id', async (req, res, next) => {
+  router.get('/batches/:id', requireAgentReady, async (req, res, next) => {
     try {
       const batchId = String(req.params.id ?? '');
       const batch = await cxRepo.getBatchById(batchId);
@@ -405,7 +459,7 @@ export function createCxRoutes(
     }
   });
 
-  router.post('/batches/:id/eliminate', async (req, res, next) => {
+  router.post('/batches/:id/eliminate', requireAgentReady, async (req, res, next) => {
     try {
       const batchId = String(req.params.id ?? '');
       const columnMapping =
@@ -424,7 +478,7 @@ export function createCxRoutes(
     }
   });
 
-  router.delete('/batches/:id', async (req: AuthenticatedRequest, res, next) => {
+  router.delete('/batches/:id', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
     try {
       const batchId = String(req.params.id ?? '');
       const batch = await cxRepo.getBatchById(batchId);
@@ -451,7 +505,7 @@ export function createCxRoutes(
   });
 
   // --- Elimination Presets ---
-  router.get('/presets', async (_req, res, next) => {
+  router.get('/presets', requireAgentReady, async (_req, res, next) => {
     try {
       const presets = await cxRepo.listPresets();
       res.json({ presets });
@@ -460,7 +514,7 @@ export function createCxRoutes(
     }
   });
 
-  router.post('/presets', async (req: AuthenticatedRequest, res, next) => {
+  router.post('/presets', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
     try {
       if (!req.user) {
         res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
@@ -488,7 +542,7 @@ export function createCxRoutes(
     }
   });
 
-  router.delete('/presets/:id', async (req, res, next) => {
+  router.delete('/presets/:id', requireAgentReady, async (req, res, next) => {
     try {
       const deleted = await cxRepo.deletePreset(String(req.params.id ?? ''));
       if (!deleted) {
@@ -504,7 +558,7 @@ export function createCxRoutes(
   });
 
   // --- Distribution & Reassign ---
-  router.post('/batches/:id/distribute', async (req: AuthenticatedRequest, res, next) => {
+  router.post('/batches/:id/distribute', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
     try {
       if (!req.user) {
         res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
@@ -538,7 +592,7 @@ export function createCxRoutes(
     }
   });
 
-  router.patch('/tickets/:id/reassign', async (req: AuthenticatedRequest, res, next) => {
+  router.patch('/tickets/:id/reassign', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
     try {
       if (!req.user) {
         res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
@@ -564,7 +618,7 @@ export function createCxRoutes(
   });
 
   // --- Bucket, Call Form & Work Results ---
-  router.get('/tickets', async (req: AuthenticatedRequest, res, next) => {
+  router.get('/tickets', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
     try {
       const batchId = typeof req.query.batchId === 'string' ? req.query.batchId : undefined;
       const scope =
@@ -635,7 +689,7 @@ export function createCxRoutes(
     }
   });
 
-  router.patch('/tickets/:id/form', async (req: AuthenticatedRequest, res, next) => {
+  router.patch('/tickets/:id/form', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
     try {
       if (!req.user) {
         res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
@@ -696,6 +750,8 @@ export function createCxRoutes(
           ? (req.body.callStatus as CxCallStatus)
           : undefined;
 
+      const formAnswers = normalizeFormAnswers(req.body?.formAnswers);
+
       const ticket = await cxRepo.submitTicketForm(
         String(req.params.id ?? ''),
         {
@@ -706,6 +762,7 @@ export function createCxRoutes(
           discrepancyReason,
           agentNotes: typeof req.body?.agentNotes === 'string' ? req.body.agentNotes : null,
           callbackAt: typeof req.body?.callbackAt === 'string' ? req.body.callbackAt : null,
+          formAnswers,
         },
         { userId: req.user.sub, role: req.user.role },
       );
@@ -717,7 +774,7 @@ export function createCxRoutes(
   });
 
   // --- Export Results (.xlsx / .csv) ---
-  router.get('/results/export', async (req, res, next) => {
+  router.get('/results/export', requireAgentReady, async (req, res, next) => {
     try {
       const format = req.query.format === 'csv' ? 'csv' : 'xlsx';
       const batchId = typeof req.query.batchId === 'string' ? req.query.batchId : undefined;

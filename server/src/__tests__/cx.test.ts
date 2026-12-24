@@ -3,6 +3,7 @@ import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
 import type { ServerConfig } from '../config/env.js';
+import { chunkByByteBudget } from '../db/database.js';
 import { CxRepositoryError, type CxRepository } from '../repositories/cxRepository.js';
 import type { SpreadsheetRepository } from '../repositories/spreadsheetRepository.js';
 import type { UserRepository } from '../repositories/userRepository.js';
@@ -23,6 +24,7 @@ import type {
   CxDistributionMode,
   CxEliminationConfig,
   CxEliminationPreset,
+  CxGangguanFormAnswers,
   CxTicketRecord,
   SpreadsheetColumn,
   UserRecord,
@@ -148,6 +150,28 @@ function createCxTestEnv() {
   const tickets = new Map<string, CxTicketRecord>();
   const presets = new Map<string, CxEliminationPreset>();
 
+  const listAgentStatuses = async () => {
+    return Array.from(users.values())
+      .map((i) => i.user)
+      .filter((u) => u.role === 'agent' && u.isActive)
+      .map((u) => {
+        const assigned = Array.from(tickets.values()).filter((t) => t.assignedToUserId === u.id);
+        return {
+          id: u.id,
+          name: u.name,
+          username: u.username,
+          subRole: u.subRole,
+          isOnDuty: u.isOnDuty,
+          pendingCount: assigned.filter((t) => t.callStatus === 'pending').length,
+          callbackCount: assigned.filter((t) => t.callStatus === 'callback').length,
+          completedCount: assigned.filter((t) => t.callStatus === 'completed').length,
+          sesuaiCount: assigned.filter((t) => t.conformityStatus === 'sesuai').length,
+          tidakSesuaiCount: assigned.filter((t) => t.conformityStatus === 'tidak_sesuai').length,
+          totalAssignedCount: assigned.length,
+        };
+      });
+  };
+
   const cxRepo = {
     async createBatchWithTickets(input: {
       batchName: string;
@@ -253,27 +277,7 @@ function createCxTestEnv() {
     async deletePreset(id: string) {
       return presets.delete(id);
     },
-    async listAgentStatuses() {
-      return Array.from(users.values())
-        .map((i) => i.user)
-        .filter((u) => u.role === 'agent' && u.isActive)
-        .map((u) => {
-          const assigned = Array.from(tickets.values()).filter((t) => t.assignedToUserId === u.id);
-          return {
-            id: u.id,
-            name: u.name,
-            username: u.username,
-            subRole: u.subRole,
-            isOnDuty: u.isOnDuty,
-            pendingCount: assigned.filter((t) => t.callStatus === 'pending').length,
-            callbackCount: assigned.filter((t) => t.callStatus === 'callback').length,
-            completedCount: assigned.filter((t) => t.callStatus === 'completed').length,
-            sesuaiCount: assigned.filter((t) => t.conformityStatus === 'sesuai').length,
-            tidakSesuaiCount: assigned.filter((t) => t.conformityStatus === 'tidak_sesuai').length,
-            totalAssignedCount: assigned.length,
-          };
-        });
-    },
+    listAgentStatuses,
     async distributeBatchTickets(input: {
       batchId: string;
       mode: CxDistributionMode;
@@ -412,6 +416,8 @@ function createCxTestEnv() {
         callStatus?: CxTicketRecord['callStatus'];
         discrepancyReason?: string | null;
         agentNotes?: string | null;
+        callbackAt?: string | null;
+        formAnswers?: CxGangguanFormAnswers | null;
       },
       actor: { userId: string; role: 'admin' | 'cso' | 'agent' },
     ) {
@@ -427,6 +433,10 @@ function createCxTestEnv() {
         payload.callStatus ?? (payload.callOutcome === 'tersambung' ? 'completed' : 'callback');
       t.discrepancyReason = payload.discrepancyReason ?? null;
       t.agentNotes = payload.agentNotes ?? null;
+      t.callbackAt = payload.callbackAt ?? null;
+      if (payload.formAnswers !== undefined) {
+        t.formAnswers = payload.formAnswers;
+      }
       t.formSubmittedAt = t.formSubmittedAt ?? now;
       t.formUpdatedAt = now;
       t.formUpdatedByUserId = actor.userId;
@@ -471,7 +481,7 @@ function createCxTestEnv() {
             (t) => t.serviceType === 'new_activation' && t.conformityStatus === 'tidak_sesuai',
           ).length,
         },
-        agents: await this.listAgentStatuses(),
+        agents: await listAgentStatuses(),
       };
     },
   } as unknown as CxRepository;
@@ -623,6 +633,21 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     expect(combined.rows[1]?.cells.col_0).toBe('List Ticketing Retail');
     expect(combined.rows[1]?.cells.col_1).toBe('RPH79KJ3');
     expect(combined.rows[1]?.cells.col_5).toBe('GANGGUAN');
+
+    // Encrypted hex customer names in InstallationList must not pollute unified Nama Customer (col_3)
+    const encInstallBuf = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from(
+        'idpermohonanproduk\tidpermohonan\tnama\ttipemutasi\nP9\tA12122612220018\t0X02000000B0E9B6B2B692AD4AF784F27667C4A0B6\tAKTIVASI\n',
+        'utf16le',
+      ),
+    ]);
+    const parsedEnc = await parseXlsxBuffer(encInstallBuf);
+    const encCombined = combineParsedExcelWorksheets([
+      { fileName: 'InstallationList_test.xls', parsed: parsedEnc },
+      { fileName: 'ListTicketingRetail_test.xls', parsed: parsedRetail },
+    ]);
+    expect(encCombined.rows[0]?.cells.col_3).toBe('');
   });
 
   it('combines 2 uploaded files in /api/cx/upload/preview and /api/cx/batches', async () => {
@@ -635,14 +660,34 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     const installTsv = [
       'idpermohonanproduk\tidpermohonan\tnama\tteleponhp\ttipemutasi\tstatuspermohonan\ttanggalaktivasi',
       'P1\tPERM-1\tAndi\t08111\tAKTIVASI\tCLOSE WON\t2026-12-23',
+      'P2\tPERM-2\tBudi\t08112\tDEAKTIVASI\tCLOSE WON\t2026-12-23',
+      'P3\tPERM-3\tCaca\t08113\tRELOKASI\tCLOSE WON\t2026-12-23',
     ].join('\n');
     const installBuf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(installTsv, 'utf16le')]);
 
     const retailTsv = [
-      'idTiket\tidPelanggan\tnamaPelanggan\tnamaKelompok\tstatus\twaktuLapor',
-      'RPH1\t12100\tSiti\tGANGGUAN\tTICKET CLOSE\t2026-12-22',
+      'idTiket\tidPelanggan\tnamaPelanggan\tnamaPelapor\tnamaKelompok\tstatus\twaktuLapor',
+      'RPH1\t12100\tSiti\tSiti\tGANGGUAN\tTICKET CLOSE\t2026-12-22',
+      'RPH2\t12101\tDedi\tMITRA - AGUNG\tGANGGUAN\tTICKET CLOSE\t2026-12-22',
+      'RPH3\t12102\tEko\tDIAN SBU 123\tGANGGUAN\tTICKET CLOSE\t2026-12-22',
+      'RPH4\t12103\tFajar\tBUMDES JAYA\tGANGGUAN\tTICKET CLOSE\t2026-12-22',
+      'RPH5\t\tNON PELANGGAN\tUmum\tGANGGUAN\tTICKET CLOSE\t2026-12-22',
     ].join('\n');
     const retailBuf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(retailTsv, 'utf16le')]);
+
+    // Before Ready Akun (isOnDuty=false), agent1 is blocked from upload/preview
+    const blockedPreview = await request(app)
+      .post('/api/cx/upload/preview')
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .attach('files', installBuf, 'InstallationList_test.xls');
+    expect(blockedPreview.status).toBe(403);
+    expect(blockedPreview.body.error.code).toBe('AGENT_NOT_READY');
+
+    // Agent activates Ready Akun first
+    await request(app)
+      .patch('/api/cx/duty')
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({ isOnDuty: true });
 
     const previewRes = await request(app)
       .post('/api/cx/upload/preview')
@@ -651,17 +696,38 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
       .attach('files', retailBuf, 'ListTicketingRetail_test.xls');
     expect(previewRes.status).toBe(200);
     expect(previewRes.body.files).toHaveLength(2);
-    expect(previewRes.body.totalRows).toBe(2);
+    expect(previewRes.body.totalRows).toBe(8);
+    expect(previewRes.body.suggestedEliminationConfig.filterRules).toHaveLength(3);
+    expect(previewRes.body.suggestedEliminationSummary).toEqual({
+      totalRows: 8,
+      eligibleCount: 2,
+      eliminatedCount: 6,
+    });
 
     const batchRes = await request(app)
       .post('/api/cx/batches')
       .set('Authorization', `Bearer ${agent1Token}`)
       .field('batchName', 'Combined CX Batch')
+      .field('eliminationConfig', JSON.stringify(previewRes.body.suggestedEliminationConfig))
       .attach('files', installBuf, 'InstallationList_test.xls')
       .attach('files', retailBuf, 'ListTicketingRetail_test.xls');
     expect(batchRes.status).toBe(201);
-    expect(batchRes.body.batch.totalRows).toBe(2);
+    expect(batchRes.body.batch.totalRows).toBe(8);
     expect(batchRes.body.batch.eligibleCount).toBe(2);
+    expect(batchRes.body.batch.eliminatedCount).toBe(6);
+  });
+
+  it('splits large payloads via chunkByByteBudget to respect MariaDB max_allowed_packet', () => {
+    const rows = Array.from({ length: 12 }, (_, idx) => ({ id: idx, bytes: 100 * 1024 }));
+    const chunks = chunkByByteBudget(rows, (r) => r.bytes, 100, 320 * 1024);
+    expect(chunks.map((c) => c.length)).toEqual([3, 3, 3, 3]);
+
+    // Single oversized row still forms a 1-item chunk cleanly without dropping or looping
+    const huge = [{ id: 1, bytes: 900 * 1024 }, { id: 2, bytes: 200 * 1024 }];
+    expect(chunkByByteBudget(huge, (r) => r.bytes, 100, 320 * 1024).map((c) => c.length)).toEqual([
+      1,
+      1,
+    ]);
   });
 
   it('runs end-to-end CX workflow via API and blocks CSO access', async () => {
@@ -693,11 +759,31 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
       .set('Authorization', `Bearer ${csoToken}`);
     expect(csoBlocked.status).toBe(403);
 
-    // Agent 1 uploads preview & creates batch with elimination config
+    // Agent 1 is Belum Ready (isOnDuty=false) -> cannot work in CX endpoints
     const xlsxBuffer = await buildSampleXlsxBuffer();
-    const previewRes = await request(app)
+    const blockedUpload = await request(app)
       .post('/api/cx/upload/preview')
       .set('Authorization', `Bearer ${agent1Token}`)
+      .attach('file', xlsxBuffer, 'cx-sample.xlsx');
+    expect(blockedUpload.status).toBe(403);
+    expect(blockedUpload.body.error.code).toBe('AGENT_NOT_READY');
+
+    const blockedBucket = await request(app)
+      .get('/api/cx/tickets?scope=bucket&assignedTo=me')
+      .set('Authorization', `Bearer ${agent1Token}`);
+    expect(blockedBucket.status).toBe(403);
+    expect(blockedBucket.body.error.code).toBe('AGENT_NOT_READY');
+
+    // Dashboard summary & duty toggle remain allowed while Belum Ready
+    const dashWhileNotReady = await request(app)
+      .get('/api/cx/dashboard')
+      .set('Authorization', `Bearer ${agent1Token}`);
+    expect(dashWhileNotReady.status).toBe(200);
+
+    // Admin uploads preview & creates batch with elimination config
+    const previewRes = await request(app)
+      .post('/api/cx/upload/preview')
+      .set('Authorization', `Bearer ${adminToken}`)
       .attach('file', xlsxBuffer, 'cx-sample.xlsx');
     expect(previewRes.status).toBe(200);
     expect(previewRes.body.totalRows).toBe(5);
@@ -710,7 +796,7 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     };
     const batchRes = await request(app)
       .post('/api/cx/batches')
-      .set('Authorization', `Bearer ${agent1Token}`)
+      .set('Authorization', `Bearer ${adminToken}`)
       .field('batchName', 'Batch Test 1')
       .field('eliminationConfig', JSON.stringify(eliminationConfig))
       .attach('file', xlsxBuffer, 'cx-sample.xlsx');
@@ -719,26 +805,30 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     expect(batchRes.body.batch.eliminatedCount).toBe(2);
     const batchId = batchRes.body.batch.id as string;
 
-    // Preset creation
+    // Distribute fails if no agent is Ready Akun (On-Duty)
+    const noDutyDist = await request(app)
+      .post(`/api/cx/batches/${batchId}/distribute`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ mode: 'round_robin' });
+    expect(noDutyDist.status).toBe(400);
+    expect(noDutyDist.body.error.code).toBe('NO_ON_DUTY_AGENTS');
+
+    // Both Agent 1 and Agent 2 activate Ready Akun
+    await request(app)
+      .patch('/api/cx/duty')
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({ isOnDuty: true });
+    await request(app)
+      .patch('/api/cx/duty')
+      .set('Authorization', `Bearer ${agent2Token}`)
+      .send({ isOnDuty: true });
+
+    // Preset creation now succeeds when Agent 1 is Ready Akun
     const presetRes = await request(app)
       .post('/api/cx/presets')
       .set('Authorization', `Bearer ${agent1Token}`)
       .send({ name: 'Preset Dedupe + HP', config: eliminationConfig });
     expect(presetRes.status).toBe(201);
-
-    // Distribute fails if no agent is On-Duty
-    const noDutyDist = await request(app)
-      .post(`/api/cx/batches/${batchId}/distribute`)
-      .set('Authorization', `Bearer ${agent1Token}`)
-      .send({ mode: 'round_robin' });
-    expect(noDutyDist.status).toBe(400);
-    expect(noDutyDist.body.error.code).toBe('NO_ON_DUTY_AGENTS');
-
-    // Both Agent 1 and Agent 2 go On-Duty
-    await request(app)
-      .patch('/api/cx/duty')
-      .set('Authorization', `Bearer ${agent1Token}`)
-      .send({ isOnDuty: true });
     await request(app)
       .patch('/api/cx/duty')
       .set('Authorization', `Bearer ${agent2Token}`)
@@ -800,9 +890,23 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
         conformityStatus: 'tidak_sesuai',
         discrepancyReason: 'Bandwidth belum sesuai paket',
         agentNotes: 'Customer minta dicek ulang',
+        formAnswers: {
+          formVersion: 'gangguan_v1',
+          namaOnlineCso: 'Agent Satu',
+          sbu: 'Jawa Barat',
+          berhasilTerhubung: 'Ya',
+          greetingStatus: 'Benar',
+          kondisiInternet: 'Normal tapi kendala',
+          csatScore: 3,
+          npsScore: 8,
+          statusKelengkapan: 'Lengkap',
+          keteranganTambahan: 'Customer minta dicek ulang',
+          tindakLanjutNs: ['Perlu tindak lanjut NS (Outbound call)'],
+        },
       });
     expect(submitOk.status).toBe(200);
     expect(submitOk.body.ticket.callStatus).toBe('completed');
+    expect(submitOk.body.ticket.formAnswers?.sbu).toBe('Jawa Barat');
 
     // Agent 2 CAN view team results (including Agent 1's submission)
     const teamResults = await request(app)
@@ -827,11 +931,17 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     expect(reassignRes.status).toBe(200);
     expect(reassignRes.body.ticket.assignedToUserId).toBe('usr_agent_2');
 
-    // Export CSV & XLSX
+    // Export CSV & XLSX includes GForm spreadsheet headers first & submitted answers
     const csvExport = await request(app)
       .get('/api/cx/results/export?format=csv')
       .set('Authorization', `Bearer ${adminToken}`);
     expect(csvExport.status).toBe(200);
+    const headerLine = csvExport.text.replace(/^\uFEFF/, '').split(/\r?\n/)[0] ?? '';
+    expect(headerLine.startsWith(
+      'Timestamp,Nama Online CSO,Nama Pelanggan,No telepon,ID Pelanggan,ID Tiket,SBU,Apakah berhasil terhubung ?',
+    )).toBe(true);
     expect(csvExport.text).toContain('Bandwidth belum sesuai paket');
+    expect(csvExport.text).toContain('Normal tapi kendala');
+    expect(csvExport.text).toContain('Perlu tindak lanjut NS (Outbound call)');
   });
 });

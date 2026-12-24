@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type MouseEvent } from 'react';
 import {
   Check,
   ChevronLeft,
   ChevronRight,
-  ClipboardCheck,
   Copy,
   Inbox,
-  Phone,
   PhoneCall,
+  PhoneOff,
   RefreshCw,
   Search,
 } from 'lucide-react';
 import { CxCallFormModal } from '../../components/cx/CxCallFormModal';
+import { CxTicketDetailModal } from '../../components/cx/CxTicketDetailModal';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { useToast } from '../../context/ToastContext';
 import { apiClient, ApiClientError } from '../../services/api/apiClient';
@@ -25,15 +25,23 @@ import {
   CX_CALL_OUTCOME_LABELS,
   CX_CALL_STATUS_META,
   CX_CONFORMITY_META,
-  CX_SERVICE_TYPE_LABELS,
+  classifyCxTicketSource,
+  extractBucketTicketSnippet,
 } from '../../utils/cxLabels';
-import { formatDateTime, formatNumber } from '../../utils/formatters';
+import { formatNumber } from '../../utils/formatters';
+
+const STATUS_DOT_CLASS: Record<CxCallStatus, string> = {
+  pending: 'bg-slate-400',
+  callback: 'bg-amber-500',
+  completed: 'bg-emerald-500',
+};
 
 export function CxBucketPage() {
   const { showToast } = useToast();
 
   const [batches, setBatches] = useState<CxBatchRecord[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<'' | 'gangguan' | 'aktivasi'>('');
   const [statusFilter, setStatusFilter] = useState<'all' | CxCallStatus>('all');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -42,9 +50,13 @@ export function CxBucketPage() {
   const [totalItems, setTotalItems] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [copiedTicketId, setCopiedTicketId] = useState<string | null>(null);
 
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [activeTicket, setActiveTicket] = useState<CxTicketRecord | null>(null);
+  const [detailTicket, setDetailTicket] = useState<CxTicketRecord | null>(null);
+  const [modalState, setModalState] = useState<{
+    ticket: CxTicketRecord;
+    branch: 'connected' | 'disconnected';
+  } | null>(null);
 
   const loadBatches = useCallback(async () => {
     try {
@@ -62,6 +74,7 @@ export function CxBucketPage() {
         scope: 'bucket',
         assignedTo: 'me',
         batchId: selectedBatchId || undefined,
+        category: categoryFilter || undefined,
         callStatus: statusFilter === 'all' ? undefined : statusFilter,
         q: search || undefined,
         page,
@@ -76,7 +89,7 @@ export function CxBucketPage() {
     } finally {
       setLoading(false);
     }
-  }, [selectedBatchId, statusFilter, search, page, showToast]);
+  }, [selectedBatchId, categoryFilter, statusFilter, search, page, showToast]);
 
   useEffect(() => {
     void loadBatches();
@@ -90,33 +103,37 @@ export function CxBucketPage() {
     batches.map((b) => [b.id, b.columns]),
   );
 
-  const getTicketPreviewText = (ticket: CxTicketRecord) => {
-    const fallbackValues = Object.values(ticket.cells).filter(Boolean).slice(0, 3);
-    return {
-      primary: ticket.ticketNo || fallbackValues[0] || `Baris #${ticket.rowNumber}`,
-      secondary: ticket.customerName || fallbackValues[1] || 'Customer',
-      phone: ticket.customerPhone || '',
-    };
+  const openConfirmationModal = (
+    ticket: CxTicketRecord,
+    branch: 'connected' | 'disconnected',
+  ) => {
+    setModalState({ ticket, branch });
   };
 
-  const handleCopyPhone = async (e: React.MouseEvent, id: string, phone: string) => {
+  const handleCopyIdentifier = async (
+    e: MouseEvent<HTMLButtonElement>,
+    ticketId: string,
+    identifier: string,
+  ) => {
     e.stopPropagation();
-    if (!phone || !navigator.clipboard) return;
+    if (!identifier || !navigator.clipboard) return;
     try {
-      await navigator.clipboard.writeText(phone);
-      setCopiedId(id);
-      showToast({ title: 'Nomor disalin', description: phone, tone: 'info' });
-      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1200);
+      await navigator.clipboard.writeText(identifier);
+      setCopiedTicketId(ticketId);
+      showToast({ title: 'Disalin ke clipboard', description: identifier, tone: 'info' });
+      setTimeout(() => {
+        setCopiedTicketId((prev) => (prev === ticketId ? null : prev));
+      }, 1200);
     } catch {
-      // ignore clipboard error
+      // ignore clipboard errors
     }
   };
 
   return (
     <div className="space-y-4">
-      {/* Compact Toolbar */}
+      {/* Compact Refined Toolbar */}
       <section className="flex flex-col gap-2.5 rounded-xl border border-border bg-white p-3.5 shadow-xs lg:flex-row lg:items-center lg:justify-between">
-        <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border bg-slate-50 p-0.5">
+        <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border bg-slate-50/80 p-1">
           {(
             [
               { id: 'all', label: 'Semua' },
@@ -132,9 +149,9 @@ export function CxBucketPage() {
                 setStatusFilter(tab.id);
                 setPage(1);
               }}
-              className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
+              className={`rounded-md px-3 py-1 text-xs font-semibold transition-all ${
                 statusFilter === tab.id
-                  ? 'bg-white text-text-primary shadow-xs'
+                  ? 'bg-white text-text-primary shadow-xs ring-1 ring-slate-200/70'
                   : 'text-text-secondary hover:text-text-primary'
               }`}
             >
@@ -151,7 +168,7 @@ export function CxBucketPage() {
               setSelectedBatchId(e.target.value);
               setPage(1);
             }}
-            className="h-9 rounded-lg border border-border bg-white px-2.5 text-xs text-text-primary"
+            className="h-9 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-primary transition-colors focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/15"
           >
             <option value="">Semua Batch</option>
             {batches.map((b) => (
@@ -161,7 +178,21 @@ export function CxBucketPage() {
             ))}
           </select>
 
-          <div className="relative w-full sm:w-60">
+          <select
+            aria-label="Filter kategori bucket"
+            value={categoryFilter}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value as '' | 'gangguan' | 'aktivasi');
+              setPage(1);
+            }}
+            className="h-9 rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-primary transition-colors focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/15"
+          >
+            <option value="">Semua Kategori</option>
+            <option value="gangguan">Gangguan</option>
+            <option value="aktivasi">Aktivasi</option>
+          </select>
+
+          <div className="relative w-full sm:w-56">
             <Search
               className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-text-secondary"
               aria-hidden="true"
@@ -173,8 +204,8 @@ export function CxBucketPage() {
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="Cari tiket, nama, HP..."
-              className="h-9 w-full rounded-lg border border-border bg-white py-1.5 pr-3 pl-8 text-xs text-text-primary focus:border-primary focus:outline-hidden"
+              placeholder="Cari no tiket / ID permohonan..."
+              className="h-9 w-full rounded-lg border border-border bg-white py-1.5 pr-3 pl-8 text-xs text-text-primary transition-colors focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/15"
             />
           </div>
 
@@ -182,7 +213,7 @@ export function CxBucketPage() {
             type="button"
             onClick={() => void loadBucket()}
             disabled={loading}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-60"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>Refresh</span>
@@ -204,67 +235,100 @@ export function CxBucketPage() {
         <section className="overflow-hidden rounded-xl border border-border bg-white shadow-xs">
           {/* Mobile Cards */}
           <div className="divide-y divide-border md:hidden">
-            {tickets.map((t) => {
-              const info = getTicketPreviewText(t);
+            {tickets.map((t, idx) => {
+              const sourceInfo = classifyCxTicketSource(t);
+              const snippet = extractBucketTicketSnippet(t, columnsByBatch.get(t.batchId) ?? []);
+              const savedConnected = Boolean(t.formSubmittedAt && t.callOutcome === 'tersambung');
+              const savedDisconnected = Boolean(
+                t.formSubmittedAt && t.callOutcome && t.callOutcome !== 'tersambung',
+              );
+              const rowOrder = (page - 1) * 20 + idx + 1;
               return (
-                <div
-                  key={t.id}
-                  onClick={() => setActiveTicket(t)}
-                  className="cursor-pointer space-y-2 p-3.5 hover:bg-slate-50/70"
-                >
+                <div key={t.id} className="space-y-3 p-3.5">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-mono text-xs font-bold text-primary">{info.primary}</p>
-                      <p className="truncate text-sm font-semibold text-text-primary">
-                        {info.secondary}
-                      </p>
-                      {info.phone ? (
-                        <div className="mt-1 flex items-center gap-2">
-                          <a
-                            href={`tel:${info.phone}`}
-                            onClick={(e) => e.stopPropagation()}
-                            className="inline-flex items-center gap-1 font-mono text-xs font-medium text-primary hover:underline"
-                          >
-                            <Phone className="h-3 w-3" aria-hidden="true" />
-                            <span>{info.phone}</span>
-                          </a>
-                          <button
-                            type="button"
-                            onClick={(e) => void handleCopyPhone(e, t.id, info.phone)}
-                            aria-label="Salin nomor telepon"
-                            className="rounded p-1 text-text-secondary hover:bg-slate-100"
-                          >
-                            {copiedId === t.id ? (
-                              <Check className="h-3 w-3 text-success" aria-hidden="true" />
-                            ) : (
-                              <Copy className="h-3 w-3" aria-hidden="true" />
-                            )}
-                          </button>
-                        </div>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-[11px] text-slate-400">#{rowOrder}</span>
+                        <span
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-medium ${
+                            sourceInfo.kind === 'new_activation'
+                              ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-100'
+                              : 'bg-sky-50 text-sky-700 ring-1 ring-sky-100'
+                          }`}
+                        >
+                          {sourceInfo.idLabel}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setDetailTicket(t)}
+                          title="Lihat detail tiket"
+                          className="text-left font-mono text-sm font-bold text-text-primary transition-colors hover:text-primary hover:underline"
+                        >
+                          {sourceInfo.identifier}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => void handleCopyIdentifier(e, t.id, sourceInfo.identifier)}
+                          aria-label={`Salin ${sourceInfo.identifier}`}
+                          className="rounded p-1 text-text-secondary hover:bg-slate-100 hover:text-text-primary"
+                        >
+                          {copiedTicketId === t.id ? (
+                            <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
+                      {snippet.summaryLine ? (
+                        <p className="truncate text-[11px] text-text-secondary">
+                          {snippet.summaryLine}
+                        </p>
+                      ) : null}
+                      {snippet.areaLabel || snippet.dateLabel ? (
+                        <p className="truncate text-[11px] text-slate-500">
+                          {[snippet.areaLabel, snippet.dateLabel].filter(Boolean).join(' • ')}
+                        </p>
                       ) : null}
                     </div>
                     <span
-                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                         CX_CALL_STATUS_META[t.callStatus].badgeClass
                       }`}
                     >
-                      {CX_CALL_STATUS_META[t.callStatus].label}
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT_CLASS[t.callStatus]}`}
+                        aria-hidden="true"
+                      />
+                      <span>{CX_CALL_STATUS_META[t.callStatus].label}</span>
                     </span>
                   </div>
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <span className="truncate text-[11px] text-text-secondary">
-                      {t.sourceCategory || t.batchName || ''}
-                    </span>
+
+                  <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveTicket(t);
-                      }}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-white"
+                      onClick={() => openConfirmationModal(t, 'connected')}
+                      className={`inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                        savedConnected
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                          : 'border-primary/25 bg-primary/8 text-blue-700 hover:border-primary hover:bg-primary hover:text-white'
+                      }`}
                     >
                       <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{t.formSubmittedAt ? 'Edit Form' : 'Isi Form'}</span>
+                      <span>Call Terhubung</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openConfirmationModal(t, 'disconnected')}
+                      className={`inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                        savedDisconnected
+                          ? 'border-amber-300 bg-amber-50 text-amber-900'
+                          : 'border-border bg-white text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800'
+                      }`}
+                    >
+                      <PhoneOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Tidak Terhubung</span>
                     </button>
                   </div>
                 </div>
@@ -272,133 +336,152 @@ export function CxBucketPage() {
             })}
           </div>
 
-          {/* Desktop Table */}
+          {/* Desktop Refined Table */}
           <div className="hidden overflow-x-auto md:block">
             <table className="w-full border-collapse text-left text-xs">
-              <thead className="border-b border-border bg-slate-50 text-[11px] font-semibold uppercase text-slate-600">
+              <thead className="border-b border-border bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                 <tr>
-                  <th className="px-4 py-2.5">Tiket</th>
-                  <th className="px-3 py-2.5">Customer &amp; Kontak</th>
-                  <th className="px-3 py-2.5">Kategori / Sumber</th>
-                  <th className="px-3 py-2.5">Antrean</th>
-                  <th className="px-3 py-2.5">Hasil Form</th>
-                  <th className="px-3 py-2.5">Waktu</th>
-                  <th className="px-4 py-2.5 text-right">Aksi</th>
+                  <th className="py-2.5 pr-3 pl-4 w-12">#</th>
+                  <th className="px-3 py-2.5">Nomor Tiket / ID Permohonan</th>
+                  <th className="px-3 py-2.5">Area &amp; Tanggal</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Status</th>
+                  <th className="py-2.5 pr-4 pl-3 text-right whitespace-nowrap">Pilihan Call &amp; Form</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border">
-                {tickets.map((t) => {
-                  const info = getTicketPreviewText(t);
+              <tbody className="divide-y divide-slate-100">
+                {tickets.map((t, idx) => {
+                  const sourceInfo = classifyCxTicketSource(t);
+                  const snippet = extractBucketTicketSnippet(
+                    t,
+                    columnsByBatch.get(t.batchId) ?? [],
+                  );
+                  const savedConnected = Boolean(
+                    t.formSubmittedAt && t.callOutcome === 'tersambung',
+                  );
+                  const savedDisconnected = Boolean(
+                    t.formSubmittedAt && t.callOutcome && t.callOutcome !== 'tersambung',
+                  );
+                  const rowOrder = (page - 1) * 20 + idx + 1;
                   return (
                     <tr
                       key={t.id}
-                      onClick={() => setActiveTicket(t)}
-                      className="cursor-pointer hover:bg-primary/4"
+                      onClick={() => setDetailTicket(t)}
+                      className="group cursor-pointer transition-colors hover:bg-slate-50/80"
                     >
-                      <td className="px-4 py-2.5 font-mono font-semibold text-primary">
-                        {info.primary}
+                      <td className="py-3 pr-3 pl-4 align-top font-mono text-[11px] text-slate-400 tabular-nums">
+                        {rowOrder}
                       </td>
-                      <td className="px-3 py-2.5">
-                        <p className="font-semibold text-text-primary">{info.secondary}</p>
-                        {info.phone ? (
-                          <div className="mt-0.5 flex items-center gap-1.5">
-                            <a
-                              href={`tel:${info.phone}`}
-                              onClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center gap-1 font-mono text-[11px] text-primary hover:underline"
-                            >
-                              <Phone className="h-3 w-3" aria-hidden="true" />
-                              <span>{info.phone}</span>
-                            </a>
-                            <button
-                              type="button"
-                              onClick={(e) => void handleCopyPhone(e, t.id, info.phone)}
-                              aria-label="Salin nomor telepon"
-                              className="rounded p-0.5 text-text-secondary hover:bg-slate-100"
-                            >
-                              {copiedId === t.id ? (
-                                <Check className="h-3 w-3 text-success" aria-hidden="true" />
-                              ) : (
-                                <Copy className="h-3 w-3" aria-hidden="true" />
-                              )}
-                            </button>
-                          </div>
-                        ) : (
-                          <span className="text-[11px] text-text-secondary">—</span>
-                        )}
+                      <td className="px-3 py-3 align-top">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDetailTicket(t);
+                            }}
+                            title="Lihat detail tiket"
+                            className="font-mono text-[13px] font-bold tracking-tight text-slate-800 transition-colors hover:text-primary hover:underline group-hover:text-primary"
+                          >
+                            {sourceInfo.identifier}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) =>
+                              void handleCopyIdentifier(e, t.id, sourceInfo.identifier)
+                            }
+                            aria-label={`Salin ${sourceInfo.identifier}`}
+                            title="Salin nomor"
+                            className="rounded p-0.5 text-slate-400 opacity-75 transition-colors hover:bg-slate-200/70 hover:text-slate-700 group-hover:opacity-100"
+                          >
+                            {copiedTicketId === t.id ? (
+                              <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                          </button>
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-medium ${
+                              sourceInfo.kind === 'new_activation'
+                                ? 'bg-indigo-50/90 text-indigo-700 ring-1 ring-indigo-100'
+                                : 'bg-sky-50/90 text-sky-700 ring-1 ring-sky-100'
+                            }`}
+                          >
+                            {sourceInfo.idLabel}
+                          </span>
+                        </div>
+                        {snippet.summaryLine ? (
+                          <p className="mt-1 text-[11px] font-medium text-text-secondary">
+                            {snippet.summaryLine}
+                          </p>
+                        ) : null}
                       </td>
-                      <td className="px-3 py-2.5">
-                        <p className="font-medium text-text-primary">{t.sourceCategory || '—'}</p>
-                        <p className="text-[11px] text-text-secondary">
-                          {t.cells.col_0 && t.cells.col_0 !== t.ticketNo ? t.cells.col_0 : t.batchName || ''}
+
+                      <td className="px-3 py-3 align-top">
+                        <p className="text-xs font-medium text-slate-700">
+                          {snippet.areaLabel || t.batchName || '—'}
                         </p>
+                        {snippet.dateLabel ? (
+                          <p className="mt-0.5 text-[11px] text-text-secondary tabular-nums">
+                            {snippet.dateLabel}
+                          </p>
+                        ) : null}
                       </td>
-                      <td className="px-3 py-2.5">
+
+                      <td className="px-3 py-3 align-middle whitespace-nowrap">
                         <span
-                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                             CX_CALL_STATUS_META[t.callStatus].badgeClass
                           }`}
                         >
-                          {CX_CALL_STATUS_META[t.callStatus].label}
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT_CLASS[t.callStatus]}`}
+                            aria-hidden="true"
+                          />
+                          <span>{CX_CALL_STATUS_META[t.callStatus].label}</span>
                         </span>
+                        {t.formSubmittedAt && t.callOutcome ? (
+                          <p className="mt-1 text-[11px] text-text-secondary">
+                            {CX_CALL_OUTCOME_LABELS[t.callOutcome]}
+                            {t.conformityStatus && t.conformityStatus !== 'belum_terkonfirmasi'
+                              ? ` • ${CX_CONFORMITY_META[t.conformityStatus].label}`
+                              : ''}
+                          </p>
+                        ) : null}
                       </td>
-                      <td className="px-3 py-2.5">
-                        {t.formSubmittedAt ? (
-                          <div className="space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-1">
-                              {t.serviceType ? (
-                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-                                  {CX_SERVICE_TYPE_LABELS[t.serviceType]}
-                                </span>
-                              ) : null}
-                              {t.conformityStatus ? (
-                                <span
-                                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                    CX_CONFORMITY_META[t.conformityStatus].badgeClass
-                                  }`}
-                                >
-                                  {CX_CONFORMITY_META[t.conformityStatus].label}
-                                </span>
-                              ) : null}
-                            </div>
-                            {t.callOutcome ? (
-                              <p className="text-[11px] text-text-secondary">
-                                {CX_CALL_OUTCOME_LABELS[t.callOutcome]}
-                              </p>
-                            ) : null}
-                          </div>
-                        ) : (
-                          <span className="text-text-secondary">Belum diisi</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2.5 text-[11px] text-text-secondary">
-                        {t.callStatus === 'callback' && t.callbackAt
-                          ? `Callback: ${formatDateTime(t.callbackAt)}`
-                          : t.formSubmittedAt
-                            ? formatDateTime(t.formSubmittedAt)
-                            : formatDateTime(t.assignedAt)}
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setActiveTicket(t);
-                          }}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-white hover:bg-blue-700"
-                        >
-                          {t.formSubmittedAt ? (
-                            <>
-                              <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Edit Form</span>
-                            </>
-                          ) : (
-                            <>
-                              <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Isi Form</span>
-                            </>
-                          )}
-                        </button>
+
+                      <td className="py-3 pr-4 pl-3 text-right align-middle whitespace-nowrap">
+                        <div className="inline-flex flex-nowrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openConfirmationModal(t, 'connected');
+                            }}
+                            className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                              savedConnected
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                : 'border-primary/25 bg-primary/8 text-blue-700 hover:border-primary hover:bg-primary hover:text-white'
+                            }`}
+                          >
+                            <PhoneCall className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>Call Terhubung</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openConfirmationModal(t, 'disconnected');
+                            }}
+                            className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                              savedDisconnected
+                                ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                                : 'border-border bg-white text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800'
+                            }`}
+                          >
+                            <PhoneOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>Tidak Terhubung</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -407,7 +490,7 @@ export function CxBucketPage() {
             </table>
           </div>
 
-          <div className="flex items-center justify-between border-t border-border bg-slate-50/70 px-4 py-2 text-xs text-text-secondary">
+          <div className="flex items-center justify-between border-t border-border bg-slate-50/60 px-4 py-2.5 text-xs text-text-secondary">
             <span className="tabular-nums">
               {formatNumber(totalItems)} tiket • Hal {page}/{totalPages}
             </span>
@@ -417,7 +500,7 @@ export function CxBucketPage() {
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
                 disabled={page <= 1}
                 aria-label="Halaman sebelumnya"
-                className="inline-flex h-7.5 w-7.5 items-center justify-center rounded border border-border bg-white disabled:opacity-40"
+                className="inline-flex h-7.5 w-7.5 items-center justify-center rounded-md border border-border bg-white transition-colors hover:bg-slate-50 disabled:opacity-40"
               >
                 <ChevronLeft className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -426,7 +509,7 @@ export function CxBucketPage() {
                 onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                 disabled={page >= totalPages}
                 aria-label="Halaman berikutnya"
-                className="inline-flex h-7.5 w-7.5 items-center justify-center rounded border border-border bg-white disabled:opacity-40"
+                className="inline-flex h-7.5 w-7.5 items-center justify-center rounded-md border border-border bg-white transition-colors hover:bg-slate-50 disabled:opacity-40"
               >
                 <ChevronRight className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -435,12 +518,20 @@ export function CxBucketPage() {
         </section>
       )}
 
+      <CxTicketDetailModal
+        open={Boolean(detailTicket)}
+        ticket={detailTicket}
+        columns={detailTicket ? (columnsByBatch.get(detailTicket.batchId) ?? []) : []}
+        onClose={() => setDetailTicket(null)}
+      />
+
       <CxCallFormModal
-        open={Boolean(activeTicket)}
-        ticket={activeTicket}
-        columns={activeTicket ? (columnsByBatch.get(activeTicket.batchId) ?? []) : []}
+        open={Boolean(modalState)}
+        ticket={modalState?.ticket ?? null}
+        columns={modalState ? (columnsByBatch.get(modalState.ticket.batchId) ?? []) : []}
+        initialConnectionBranch={modalState?.branch}
         canEdit={true}
-        onClose={() => setActiveTicket(null)}
+        onClose={() => setModalState(null)}
         onSaved={() => {
           void loadBucket();
         }}

@@ -433,7 +433,7 @@ export function CxAgentWorkloadChart({ summary }: { summary: CxDashboardSummary 
                         : 'bg-slate-100 text-text-secondary'
                     }`}
                   >
-                    {agent.isOnDuty ? 'On-Duty' : 'Off-Duty'}
+                    {agent.isOnDuty ? 'Ready Akun' : 'Belum Ready'}
                   </span>
                 </div>
                 <span className="shrink-0 text-[11px] text-text-secondary tabular-nums">

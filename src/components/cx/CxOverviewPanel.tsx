@@ -70,7 +70,7 @@ export function CxOverviewPanel({
     try {
       await apiClient.cxSetAgentDuty(agentId, !currentDuty);
       showToast({
-        title: !currentDuty ? 'Agent On-Duty' : 'Agent Off-Duty',
+        title: !currentDuty ? 'Status akun: Ready' : 'Status akun: Belum Ready',
         tone: 'info',
       });
       void loadData();
@@ -342,7 +342,7 @@ export function CxOverviewPanel({
                                     agent.isOnDuty ? 'bg-success' : 'bg-slate-400'
                                   }`}
                                 />
-                                <span>{agent.isOnDuty ? 'On-Duty' : 'Off-Duty'}</span>
+                                <span>{agent.isOnDuty ? 'Ready Akun' : 'Belum Ready'}</span>
                               </button>
                             ) : (
                               <span
@@ -357,7 +357,7 @@ export function CxOverviewPanel({
                                     agent.isOnDuty ? 'bg-success' : 'bg-slate-400'
                                   }`}
                                 />
-                                <span>{agent.isOnDuty ? 'On-Duty' : 'Off-Duty'}</span>
+                                <span>{agent.isOnDuty ? 'Ready Akun' : 'Belum Ready'}</span>
                               </span>
                             )}
                           </td>

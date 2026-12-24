@@ -37,7 +37,10 @@ import type {
   CxTicketRecord,
   SpreadsheetColumn,
 } from '../../types/spreadsheet';
-import { CX_ELIMINATION_OPERATORS } from '../../utils/cxLabels';
+import {
+  CX_ELIMINATION_OPERATORS,
+  isEncryptedIcrmValue,
+} from '../../utils/cxLabels';
 import { formatDateTime, formatNumber } from '../../utils/formatters';
 
 const EMPTY_ELIMINATION_CONFIG: CxEliminationConfig = {
@@ -263,6 +266,7 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
       setPreview(null);
       setBatchName('');
       setSheetSelections([]);
+      setEliminationConfig(EMPTY_ELIMINATION_CONFIG);
       return;
     }
     setPreviewing(true);
@@ -270,18 +274,26 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
       const res = await apiClient.cxPreviewUpload(nextFiles, nextSheets);
       setPreview(res);
       setColumnMapping(res.suggestedMapping);
+      if (res.suggestedEliminationConfig) {
+        setEliminationConfig(res.suggestedEliminationConfig);
+      } else {
+        setEliminationConfig(EMPTY_ELIMINATION_CONFIG);
+      }
       setSheetSelections(res.files?.map((f) => f.activeSheetName) ?? [res.activeSheetName]);
       setBatchName(
         nextFiles.length > 1
           ? `Combined CX (${nextFiles.length} Files) - ${new Date().toISOString().slice(0, 10)}`
           : nextFiles[0]!.name.replace(/\.(xlsx|xls|csv|tsv)$/i, ''),
       );
+      const frdDesc = res.suggestedEliminationSummary
+        ? `${formatNumber(res.totalRows)} baris • Estimasi Lolos ${formatNumber(res.suggestedEliminationSummary.eligibleCount)} (${formatNumber(res.suggestedEliminationSummary.eliminatedCount)} tereliminasi FRD).`
+        : `${formatNumber(res.totalRows)} baris siap diproses.`;
       showToast({
         title:
           nextFiles.length > 1
             ? `${nextFiles.length} file digabungkan`
             : 'File Excel terbaca',
-        description: `${formatNumber(res.totalRows)} baris siap diproses.`,
+        description: frdDesc,
         tone: 'info',
       });
     } catch (err) {
@@ -531,9 +543,9 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-slate-300 bg-background/60 p-3.5">
             <div className="min-w-0">
-              <p className="text-xs font-bold text-text-primary">File #1 — Installation List</p>
+              <p className="text-xs font-bold text-text-primary">File #1 — Data List Tiket iCRM</p>
               <p className="truncate text-[11px] text-text-secondary">
-                {fileSlot1 ? fileSlot1.name : 'Aktivasi / Mutasi (.xls / .xlsx)'}
+                {fileSlot1 ? fileSlot1.name : 'ListTicketingRetail / Gangguan (.xls / .xlsx)'}
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -565,9 +577,9 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
 
           <div className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-slate-300 bg-background/60 p-3.5">
             <div className="min-w-0">
-              <p className="text-xs font-bold text-text-primary">File #2 — List Ticketing Retail</p>
+              <p className="text-xs font-bold text-text-primary">File #2 — Data List Activation iCRM</p>
               <p className="truncate text-[11px] text-text-secondary">
-                {fileSlot2 ? fileSlot2.name : 'Keluhan / Gangguan (.xls / .xlsx)'}
+                {fileSlot2 ? fileSlot2.name : 'InstallationList / Aktivasi (.xls / .xlsx)'}
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -615,6 +627,13 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
                 <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-primary ring-1 ring-primary/20 tabular-nums">
                   Total: {formatNumber(preview.totalRows)} baris • {preview.columns.length} kolom
                 </span>
+                {preview.suggestedEliminationSummary &&
+                preview.suggestedEliminationSummary.eliminatedCount > 0 ? (
+                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200 tabular-nums">
+                    Lolos: {formatNumber(preview.suggestedEliminationSummary.eligibleCount)} • Eliminasi FRD:{' '}
+                    {formatNumber(preview.suggestedEliminationSummary.eliminatedCount)}
+                  </span>
+                ) : null}
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -625,6 +644,7 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
                     setSheetSelections([]);
                     setPreview(null);
                     setBatchName('');
+                    setEliminationConfig(EMPTY_ELIMINATION_CONFIG);
                   }}
                   className="text-xs font-medium text-text-secondary hover:text-danger"
                 >
@@ -726,11 +746,18 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
                         <td className="px-2.5 py-1.5 font-mono text-text-secondary">
                           {r.rowNumber}
                         </td>
-                        {preview.columns.slice(0, 6).map((c) => (
-                          <td key={c.key} className="max-w-44 truncate px-2.5 py-1.5 text-text-primary">
-                            {r.cells[c.key] || '—'}
-                          </td>
-                        ))}
+                        {preview.columns.slice(0, 6).map((c) => {
+                          const raw = r.cells[c.key] || '';
+                          return (
+                            <td key={c.key} className="max-w-44 truncate px-2.5 py-1.5 text-text-primary">
+                              {isEncryptedIcrmValue(raw) ? (
+                                <span className="italic text-text-secondary">Terenkripsi iCRM</span>
+                              ) : (
+                                raw || '—'
+                              )}
+                            </td>
+                          );
+                        })}
                       </tr>
                     ))}
                   </tbody>
@@ -827,6 +854,24 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Filter Kolom</span>
                 </button>
+                {preview?.suggestedEliminationConfig &&
+                preview.suggestedEliminationConfig.filterRules.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (preview.suggestedEliminationConfig) {
+                        setEliminationConfig(preview.suggestedEliminationConfig);
+                        showToast({
+                          title: 'Aturan default FRD diterapkan ulang',
+                          tone: 'info',
+                        });
+                      }
+                    }}
+                    className="inline-flex h-8 items-center rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-secondary hover:bg-slate-50 hover:text-text-primary"
+                  >
+                    Reset Aturan FRD
+                  </button>
+                ) : null}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1211,11 +1256,20 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
                       {(showAllColumns
                         ? activeBatch?.columns ?? []
                         : (activeBatch?.columns ?? []).slice(0, 8)
-                      ).map((col) => (
-                        <td key={col.key} className="max-w-52 truncate px-3 py-2 text-text-primary">
-                          {t.cells[col.key] || <span className="text-slate-300">—</span>}
-                        </td>
-                      ))}
+                      ).map((col) => {
+                        const raw = t.cells[col.key] || '';
+                        return (
+                          <td key={col.key} className="max-w-52 truncate px-3 py-2 text-text-primary">
+                            {isEncryptedIcrmValue(raw) ? (
+                              <span className="text-[11px] italic text-text-secondary">
+                                Terenkripsi iCRM
+                              </span>
+                            ) : (
+                              raw || <span className="text-slate-300">—</span>
+                            )}
+                          </td>
+                        );
+                      })}
                     </tr>
                   ))}
                 </tbody>

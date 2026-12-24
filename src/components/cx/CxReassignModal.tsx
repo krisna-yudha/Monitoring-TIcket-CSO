@@ -64,6 +64,7 @@ export function CxReassignModal({
 
   return (
     <div
+      data-testid="cx-reassign-backdrop"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]"
       role="presentation"
       onClick={onClose}
@@ -115,7 +116,7 @@ export function CxReassignModal({
             >
               {agents.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.name} ({a.isOnDuty ? 'On-Duty' : 'Off-Duty'} • {a.totalAssignedCount} tiket)
+                  {a.name} ({a.isOnDuty ? 'Ready Akun' : 'Belum Ready'} • {a.totalAssignedCount} tiket)
                 </option>
               ))}
             </select>

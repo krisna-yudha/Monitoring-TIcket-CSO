@@ -92,11 +92,11 @@ const sampleTicket: CxTicketRecord = {
   updatedAt: now,
 };
 
-function renderAgentAt(path: string) {
+function renderAgentAt(path: string, initialUser: AuthUser = agentUser) {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <ToastProvider>
-        <AuthProvider initialUser={agentUser}>
+        <AuthProvider initialUser={initialUser}>
           <SpreadsheetProvider>
             <AppRoutes />
           </SpreadsheetProvider>
@@ -105,6 +105,11 @@ function renderAgentAt(path: string) {
     </MemoryRouter>,
   );
 }
+
+const readyAgentUser: AuthUser = {
+  ...agentUser,
+  isOnDuty: true,
+};
 
 describe('Customer Experience (CX) Frontend Flows', () => {
   beforeEach(() => {
@@ -178,9 +183,33 @@ describe('Customer Experience (CX) Frontend Flows', () => {
 
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Dashboard CX', level: 1 })).toBeInTheDocument();
+      expect(screen.getByText(/Akun Anda Belum Ready \(Belum On-Duty\)/i)).toBeInTheDocument();
       expect(screen.getByRole('img', { name: /Donut chart status CX/i })).toBeInTheDocument();
       expect(screen.getByText('Keluhan vs New Activation')).toBeInTheDocument();
       expect(screen.queryByText(/1\. Upload & Eliminasi/i)).not.toBeInTheDocument();
+    });
+
+    // While Belum Ready, navigating to Bucket Saya blocks workspace behind Ready gate
+    const bucketLinksInitial = screen.getAllByRole('link', { name: /Bucket/i });
+    fireEvent.click(bucketLinksInitial[0]);
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: /Validasi status Ready Akun/i })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^Call Terhubung$/i })).not.toBeInTheDocument();
+    });
+
+    // Activate Ready Akun from the gate button -> unlocks Bucket Saya right away
+    fireEvent.click(screen.getByRole('button', { name: /Aktifkan Ready Akun Sekarang/i }));
+    await waitFor(() => {
+      expect(dutySpy).toHaveBeenCalledWith(true);
+      expect(screen.getByRole('button', { name: /Ready Akun/i })).toBeInTheDocument();
+      expect(screen.getAllByText('TKT-100').length).toBeGreaterThan(0);
+    });
+
+    // Return to Dashboard CX and verify sidebar collapse/expand & chart mode
+    fireEvent.click(screen.getAllByRole('link', { name: /Dashboard CX/i })[0]);
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Dashboard CX', level: 1 })).toBeInTheDocument();
+      expect(screen.queryByText(/Akun Anda Belum Ready \(Belum On-Duty\)/i)).not.toBeInTheDocument();
     });
 
     // Collapse & expand sidebar cleanly without overlap
@@ -194,36 +223,81 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Kesesuaian$/i }));
     expect(screen.getByText('Belum Terkonfirmasi')).toBeInTheDocument();
 
-    // Toggle On-Duty
-    fireEvent.click(screen.getByRole('button', { name: /Off-Duty/i }));
-    await waitFor(() => {
-      expect(dutySpy).toHaveBeenCalledWith(true);
-      expect(screen.getByRole('button', { name: /On-Duty/i })).toBeInTheDocument();
-    });
-
-    // Navigate to Bucket Saya
+    // Navigate to Bucket Saya again as Ready Akun
     const bucketLinks = screen.getAllByRole('link', { name: /Bucket/i });
     fireEvent.click(bucketLinks[0]);
 
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Bucket Saya', level: 1 })).toBeInTheDocument();
       expect(screen.getAllByText('TKT-100').length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/ID Permohonan \(Aktivasi\)/i).length).toBeGreaterThan(0);
     });
 
-    // Open Call Form Modal
-    fireEvent.click(screen.getAllByRole('button', { name: /Isi Form/i })[0]);
+    // Bucket list hides customer name & phone, and shows only Call Terhubung / Tidak Terhubung actions (no Detail button)
+    expect(screen.queryByText('Bapak Ahmad')).not.toBeInTheDocument();
+    expect(screen.queryByText('08123456789')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Detail$/i })).not.toBeInTheDocument();
+
+    // Clicking the ticket number opens dedicated Ticket Detail modal separately from Call Form
+    fireEvent.click(screen.getAllByRole('button', { name: 'TKT-100' })[0]);
+    await waitFor(() => {
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /Detail Tiket/i })).toBeInTheDocument();
+      expect(screen.getAllByText('08123456789').length).toBeGreaterThan(0);
+    });
+    // Ticket Detail modal closes normally on backdrop click
+    fireEvent.click(screen.getByTestId('cx-ticket-detail-backdrop'));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    // Test Branch B (Aktivasi): Click "Tidak Terhubung" -> opens Form Tidak Terhubung — Aktivasi WITHOUT Ticket Detail panel
+    fireEvent.click(screen.getAllByRole('button', { name: /^Tidak Terhubung$/i })[0]);
+    await waitFor(() => {
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(screen.getByText(/Form Tidak Terhubung — Aktivasi/i)).toBeInTheDocument();
+      expect(screen.queryByLabelText(/Kategori Layanan/i)).not.toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: /Basic Info Aktivasi/i })).not.toBeInTheDocument();
+      expect(screen.queryByText('08123456789')).not.toBeInTheDocument();
+    });
+    // Backdrop click & Escape do NOT close Call Form modal
+    fireEvent.click(screen.getByTestId('cx-call-form-backdrop'));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Penyebab Tidak Terhubung/i), {
+      target: { value: 'sibuk' },
+    });
+    fireEvent.change(screen.getByLabelText(/Catatan Tindak Lanjut Aktivasi/i), {
+      target: { value: 'Kirim WA dulu, call ulang 1 jam lagi' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Simpan Form Konfirmasi/i }));
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith('cxt_1', {
+        serviceType: 'new_activation',
+        callOutcome: 'sibuk',
+        conformityStatus: 'belum_terkonfirmasi',
+        callStatus: 'callback',
+        discrepancyReason: null,
+        agentNotes: 'Kirim WA dulu, call ulang 1 jam lagi',
+        callbackAt: null,
+      });
+    });
+
+    // Test Branch A (Aktivasi): Click "Call Terhubung" -> opens dedicated Form Call Terhubung — Aktivasi
+    fireEvent.click(screen.getAllByRole('button', { name: /^Call Terhubung$/i })[0]);
 
     await waitFor(() => {
       expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(screen.getByText(/Form Call Terhubung — Aktivasi/i)).toBeInTheDocument();
+      expect(screen.queryByLabelText(/Kategori Layanan/i)).not.toBeInTheDocument();
     });
 
-    const serviceSelect = screen.getByLabelText(/Jenis Layanan/i) as HTMLSelectElement;
-    expect(serviceSelect.value).toBe('new_activation'); // auto-detected from sourceCategory
-
-    fireEvent.change(screen.getByLabelText(/Catatan Agent CX/i), {
+    fireEvent.change(screen.getByLabelText(/Catatan Konfirmasi Aktivasi/i), {
       target: { value: 'Internet aktif normal' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /Simpan Hasil Call/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Simpan Form Konfirmasi/i }));
 
     await waitFor(() => {
       expect(submitSpy).toHaveBeenCalledWith('cxt_1', {
@@ -292,6 +366,17 @@ describe('Customer Experience (CX) Frontend Flows', () => {
           callOutcome: 'tersambung',
           conformityStatus: 'tidak_sesuai',
           discrepancyReason: 'Masih putus-putus',
+          formAnswers: {
+            formVersion: 'gangguan_v1',
+            namaOnlineCso: 'Doni CX',
+            sbu: 'Jawa Barat',
+            berhasilTerhubung: 'Ya',
+            kondisiInternet: 'Normal tapi kendala',
+            csatScore: 3,
+            npsScore: 7,
+            statusKelengkapan: 'Lengkap',
+            tindakLanjutNs: ['Perlu tindak lanjut NS (Outbound call)'],
+          },
           formSubmittedAt: now,
         },
       ],
@@ -301,12 +386,16 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       totalPages: 1,
     });
 
-    renderAgentAt('/results');
+    renderAgentAt('/results', readyAgentUser);
 
     await waitFor(() => {
       expect(screen.getByText('TKT-100')).toBeInTheDocument();
       expect(screen.getByText('TKT-200')).toBeInTheDocument();
       expect(screen.getByText('Masih putus-putus')).toBeInTheDocument();
+      expect(screen.getByText('Jawa Barat')).toBeInTheDocument();
+      expect(screen.getByText('Normal tapi kendala')).toBeInTheDocument();
+      expect(screen.getByText(/CSAT 3 • NPS 7/i)).toBeInTheDocument();
+      expect(screen.getByText(/Perlu tindak lanjut NS \(Outbound call\)/i)).toBeInTheDocument();
     });
 
     // Own ticket has Edit, teammate ticket has Detail (read-only)
@@ -350,19 +439,46 @@ describe('Customer Experience (CX) Frontend Flows', () => {
         },
       ],
       suggestedMapping: { ticketNoKey: 'col_1' },
+      suggestedEliminationConfig: {
+        dedupeByKeys: [],
+        requiredNonEmptyKeys: [],
+        filterMode: 'eliminate_matching',
+        filterRules: [
+          {
+            id: 'frd_1',
+            columnKey: 'col_0',
+            operator: 'contains',
+            values: ['Deaktivasi', 'Relokasi'],
+            reason: 'Tipe activation: Deaktivasi / Relokasi',
+          },
+        ],
+      },
+      suggestedEliminationSummary: {
+        totalRows: 821,
+        eligibleCount: 691,
+        eliminatedCount: 130,
+      },
       totalRows: 821,
       previewRows: [],
       uniqueValues: {},
     });
 
-    renderAgentAt('/upload');
+    // When Agent is Belum Ready, Upload page is locked behind Ready Akun gate
+    const gatedRender = renderAgentAt('/upload', agentUser);
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: /Validasi status Ready Akun/i })).toBeInTheDocument();
+      expect(screen.queryByLabelText(/Pilih File #1/i)).not.toBeInTheDocument();
+    });
+    gatedRender.unmount();
+
+    renderAgentAt('/upload', readyAgentUser);
 
     await waitFor(() => {
       expect(screen.getByLabelText(/Pilih File #1/i)).toBeInTheDocument();
     });
 
-    const f1 = new File(['a'], 'InstallationList.xls', { type: 'application/vnd.ms-excel' });
-    const f2 = new File(['b'], 'ListTicketingRetail.xls', { type: 'application/vnd.ms-excel' });
+    const f1 = new File(['a'], 'ListTicketingRetail.xls', { type: 'application/vnd.ms-excel' });
+    const f2 = new File(['b'], 'InstallationList.xls', { type: 'application/vnd.ms-excel' });
 
     fireEvent.change(screen.getByLabelText(/Pilih File #1/i), { target: { files: [f1] } });
     await waitFor(() => {
@@ -374,7 +490,8 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       expect(previewSpy).toHaveBeenCalledWith([f1, f2], undefined);
       expect(screen.getByText(/^Gabungan 2 File Excel$/i)).toBeInTheDocument();
       expect(screen.getByText(/Total: 821 baris/i)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /Aturan Eliminasi \(0\)/i })).toBeInTheDocument();
+      expect(screen.getByText(/Lolos: 691 • Eliminasi FRD: 130/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Aturan Eliminasi \(1\)/i })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /Simpan Batch/i })).toBeInTheDocument();
     });
   });
@@ -634,4 +751,446 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     expect(dashCfgSpy).not.toHaveBeenCalled();
     expect(syncLogsSpy).not.toHaveBeenCalled();
   });
+
+  it('shows concise category-specific Basic Info without encrypted hex or cross-file columns in Call Form modal', async () => {
+    const encryptedHex =
+      '0X02000000B0E9B6B2B692AD4AF784F27667C4A0B6961FD4B65D6C8C72D3E6DBC75EDBC1A3';
+    const combinedCols = [
+      { key: 'col_0', label: 'Sumber Data', rawLabel: 'Sumber Data', index: 0, isUnnamed: false },
+      { key: 'col_1', label: 'idpermohonan', rawLabel: 'idpermohonan', index: 1, isUnnamed: false },
+      { key: 'col_2', label: 'idpermohonanproduk', rawLabel: 'idpermohonanproduk', index: 2, isUnnamed: false },
+      { key: 'col_3', label: 'nama', rawLabel: 'nama', index: 3, isUnnamed: false },
+      { key: 'col_4', label: 'teleponhp', rawLabel: 'teleponhp', index: 4, isUnnamed: false },
+      { key: 'col_5', label: 'tipemutasi', rawLabel: 'tipemutasi', index: 5, isUnnamed: false },
+      { key: 'col_6', label: 'namaproduk', rawLabel: 'namaproduk', index: 6, isUnnamed: false },
+      { key: 'col_7', label: 'statuspermohonan', rawLabel: 'statuspermohonan', index: 7, isUnnamed: false },
+      { key: 'col_8', label: 'statuspa', rawLabel: 'statuspa', index: 8, isUnnamed: false },
+      { key: 'col_9', label: 'isiLaporan', rawLabel: 'isiLaporan', index: 9, isUnnamed: false },
+      { key: 'col_10', label: 'idInsiden', rawLabel: 'idInsiden', index: 10, isUnnamed: false },
+    ];
+    const combinedBatch: CxBatchRecord = {
+      ...sampleBatch,
+      id: 'cxb_combined',
+      batchName: 'Combined CX (2 Files)',
+      columns: combinedCols,
+    };
+    const activationTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_act_1',
+      batchId: 'cxb_combined',
+      batchName: 'Combined CX (2 Files)',
+      ticketNo: 'A12122612220018',
+      customerName: encryptedHex,
+      customerPhone: '+62020000007***',
+      sourceCategory: 'AKTIVASI',
+      cells: {
+        col_0: 'Installation List',
+        col_1: 'A12122612220018',
+        col_2: 'A261222121004005881',
+        col_3: encryptedHex,
+        col_4: '+62020000007***',
+        col_5: 'AKTIVASI',
+        col_6: 'ICONNET - 50 MBPS',
+        col_7: 'CLOSE WON',
+        col_8: 'done',
+        col_9: '',
+        col_10: '',
+      },
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [combinedBatch] });
+    const querySpy = vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [activationTicket],
+      totalItems: 1,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+    });
+
+    renderAgentAt('/bucket', readyAgentUser);
+
+    // Bucket row displays concise product & status snippet without PII/ciphertext
+    await waitFor(() => {
+      expect(screen.getAllByText('A12122612220018').length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/ICONNET - 50 MBPS • CLOSE WON • done/i).length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByText(/0X02000000/i)).not.toBeInTheDocument();
+
+    // Category filter dropdown queries backend with kategori filter
+    fireEvent.change(screen.getByLabelText(/Filter kategori bucket/i), {
+      target: { value: 'aktivasi' },
+    });
+    await waitFor(() => {
+      expect(querySpy).toHaveBeenCalledWith(
+        expect.objectContaining({ category: 'aktivasi' }),
+      );
+    });
+
+    // Clicking ticket ID opens concise Basic Info Aktivasi without encrypted hex or cross-file columns
+    expect(screen.queryByRole('button', { name: /^Detail$/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'A12122612220018' })[0]);
+
+    await waitFor(() => {
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /Basic Info Aktivasi/i })).toBeInTheDocument();
+    });
+
+    // Shows activation fields cleanly
+    expect(screen.getByText('A261222121004005881')).toBeInTheDocument();
+    expect(screen.getByText('ICONNET - 50 MBPS')).toBeInTheDocument();
+    expect(screen.getByText(/\+62020000007\*\*\* \(tersamarkan\)/i)).toBeInTheDocument();
+
+    // Does NOT display raw encrypted hex, empty Gangguan columns, full Excel dump, or broken Call link
+    expect(screen.queryByText(/0X02000000/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Data Lengkap Dari Excel/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('isiLaporan')).not.toBeInTheDocument();
+    expect(screen.queryByText('idInsiden')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /^Call$/i })).not.toBeInTheDocument();
+
+    // Close Detail modal -> click "Call Terhubung" -> opens Form ONLY (without Basic Info panel)
+    fireEvent.click(screen.getByRole('button', { name: /^Tutup$/i }));
+    fireEvent.click(screen.getAllByRole('button', { name: /^Call Terhubung$/i })[0]);
+    await waitFor(() => {
+      expect(screen.getByText(/Form Call Terhubung — Aktivasi/i)).toBeInTheDocument();
+      expect(screen.queryByRole('group', { name: /Status sambungan panggilan/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: /Basic Info Aktivasi/i })).not.toBeInTheDocument();
+    });
+
+    // Switching to Gangguan ticket routes directly to Gangguan forms without Basic Info panel
+    fireEvent.click(screen.getByRole('button', { name: /^Tutup$/i }));
+    const gangguanTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_gangguan_1',
+      batchId: 'cxb_combined',
+      batchName: 'Combined CX (2 Files)',
+      ticketNo: 'RPH79KJ3',
+      customerName: 'FAIZAL AKBAR',
+      customerPhone: null,
+      sourceCategory: 'GANGGUAN',
+      cells: {
+        col_0: 'List Ticketing Retail',
+        col_1: 'RPH79KJ3',
+        col_9: 'LINK LOSS',
+      },
+    };
+    querySpy.mockResolvedValue({
+      items: [gangguanTicket],
+      totalItems: 1,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+    });
+    fireEvent.change(screen.getByLabelText(/Filter kategori bucket/i), {
+      target: { value: 'gangguan' },
+    });
+    await waitFor(() => {
+      expect(screen.getAllByText('RPH79KJ3').length).toBeGreaterThan(0);
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: /^Call Terhubung$/i })[0]);
+    await waitFor(() => {
+      expect(screen.getByText(/Form Call Terhubung — Gangguan/i)).toBeInTheDocument();
+      expect(screen.getByText(/Konfirmasi Identitas Responden/i)).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: /Basic Info Gangguan/i })).not.toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Tutup$/i }));
+    fireEvent.click(screen.getAllByRole('button', { name: /^Tidak Terhubung$/i })[0]);
+    await waitFor(() => {
+      expect(screen.getByText(/Form Tidak Terhubung — Gangguan/i)).toBeInTheDocument();
+      expect(screen.getByText(/Apakah survei ini lengkap\?/i)).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: /Basic Info Gangguan/i })).not.toBeInTheDocument();
+    });
+  });
+
+  it('walks through the full Gangguan GForm branching flow and submits formAnswers payload', async () => {
+    const retailCols = [
+      { key: 'col_0', label: 'Sumber Data', rawLabel: 'Sumber Data', index: 0, isUnnamed: false },
+      { key: 'col_1', label: 'idTiket', rawLabel: 'idTiket', index: 1, isUnnamed: false },
+      { key: 'col_2', label: 'idPelanggan', rawLabel: 'idPelanggan', index: 2, isUnnamed: false },
+      { key: 'col_3', label: 'namaPelanggan', rawLabel: 'namaPelanggan', index: 3, isUnnamed: false },
+      { key: 'col_4', label: 'teleponhp', rawLabel: 'teleponhp', index: 4, isUnnamed: false },
+      { key: 'col_5', label: 'namaKelompok', rawLabel: 'namaKelompok', index: 5, isUnnamed: false },
+      { key: 'col_8', label: 'namaSBU', rawLabel: 'namaSBU', index: 8, isUnnamed: false },
+    ];
+    const retailBatch: CxBatchRecord = {
+      ...sampleBatch,
+      id: 'cxb_retail',
+      batchName: 'Retail Batch',
+      columns: retailCols,
+    };
+    const retailTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_gangguan_flow',
+      batchId: 'cxb_retail',
+      batchName: 'Retail Batch',
+      ticketNo: 'RPH79KJ3',
+      customerName: 'FAIZAL AKBAR',
+      customerPhone: '08123456789',
+      sourceCategory: 'GANGGUAN',
+      assignedToName: 'Rina CX',
+      cells: {
+        col_0: 'List Ticketing Retail',
+        col_1: 'RPH79KJ3',
+        col_2: '121000465307',
+        col_3: 'FAIZAL AKBAR',
+        col_4: '08123456789',
+        col_5: 'GANGGUAN',
+        col_8: 'JAWA BAGIAN BARAT',
+      },
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [retailBatch] });
+    vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [retailTicket],
+      totalItems: 1,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+    });
+    const submitSpy = vi.spyOn(apiClient, 'cxSubmitTicketForm').mockResolvedValue({
+      ticket: {
+        ...retailTicket,
+        callStatus: 'completed',
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        conformityStatus: 'sesuai',
+        formSubmittedAt: now,
+      },
+    });
+
+    renderAgentAt('/bucket', readyAgentUser);
+
+    await waitFor(() => {
+      expect(screen.getAllByText('RPH79KJ3').length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: /^Call Terhubung$/i })[0]);
+
+    // Section 1 auto-mapped SBU ("JAWA BAGIAN BARAT" -> "Jawa Barat") & starts at Greeting (sec_3)
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 3: Greeting/i)).toBeInTheDocument();
+      expect(screen.getByText('Jawa Barat')).toBeInTheDocument();
+    });
+
+    // sec_3: Greeting -> Benar
+    fireEvent.click(screen.getByLabelText(/^Benar/i));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Nama Responder Benar/i }));
+
+    // sec_4: Kondisi Internet -> Normal
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 4: Nama Responder Benar/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('radio', { name: /^Normal$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Kesediaan mengikuti survei/i }));
+
+    // sec_8: Kesediaan -> Bersedia
+    fireEvent.click(screen.getByRole('radio', { name: /^Bersedia$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Bersedia mengikuti survei/i }));
+
+    // sec_11: Kunjungan petugas
+    fireEvent.click(screen.getByRole('radio', { name: /^Ada petugas yang datang$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Pilihan Kontak/i }));
+
+    // sec_12: Pilihan Kontak -> Sales ICONNET skips Kanal CC (sec_13 & sec_14) to Data ICRM (sec_15)
+    fireEvent.click(screen.getByRole('radio', { name: /^Sales ICONNET$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Data ICRM/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 15: Data ICRM/i)).toBeInTheDocument();
+    });
+
+    // sec_15: Data ICRM -> Sudah
+    fireEvent.click(screen.getByRole('radio', { name: /^Sudah$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Sudah Menghubungkan Akun MyICON\+/i }));
+
+    // sec_16: Puas -> Tidak -> skips sec_17 directly to Kendala MyICON+ (sec_18)
+    fireEvent.click(screen.getByRole('radio', { name: /^Tidak$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Kendala MyICON\+/i }));
+
+    // sec_18: Kendala -> Ya -> Detail kendala (sec_19)
+    fireEvent.click(screen.getByRole('radio', { name: /^Ya$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Detail kendala/i }));
+
+    // sec_19: Detail kendala
+    fireEvent.change(screen.getByLabelText(/Mohon informasikan kendala yang pernah dialami/i), {
+      target: { value: 'OTP kadang terlambat masuk' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Saran terhadap MyICON\+/i }));
+
+    // sec_20: Saran MyICON+ (opsional)
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke CSAT dan NPS/i }));
+
+    // sec_25: CSAT, NPS, Saran ICONNET
+    fireEvent.click(screen.getByRole('button', { name: /^CSAT 4$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^NPS 9$/i }));
+    fireEvent.change(screen.getByLabelText(/Silakan memberikan saran untuk meningkatkan layanan ICONNET/i), {
+      target: { value: 'Pertahankan kecepatan teknisi' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke STATUS/i }));
+
+    // sec_26: STATUS
+    fireEvent.click(screen.getByRole('radio', { name: /^Lengkap$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke KETERANGAN/i }));
+
+    // sec_27: KETERANGAN & Submit
+    fireEvent.change(screen.getByLabelText(/Masukkan keterangan tambahan/i), {
+      target: { value: 'Survei gangguan selesai lancar' },
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Tidak perlu tindak lanjut NS/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Simpan Form Konfirmasi/i }));
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith(
+        'cxt_gangguan_flow',
+        expect.objectContaining({
+          serviceType: 'keluhan',
+          callOutcome: 'tersambung',
+          conformityStatus: 'sesuai',
+          callStatus: 'completed',
+          agentNotes: 'Survei gangguan selesai lancar',
+          formAnswers: expect.objectContaining({
+            sbu: 'Jawa Barat',
+            greetingStatus: 'Benar',
+            kondisiInternet: 'Normal',
+            pilihanKontak: 'Sales ICONNET',
+            icrmSudahHubungkanMyIcon: 'Sudah',
+            detailKendalaMyIcon: 'OTP kadang terlambat masuk',
+            csatScore: 4,
+            npsScore: 9,
+            statusKelengkapan: 'Lengkap',
+            tindakLanjutNs: ['Tidak perlu tindak lanjut NS'],
+          }),
+        }),
+      );
+    });
+  }, 15000);
+
+  it('routes Data ICRM Belum -> Panduan -> CSAT dan NPS (with validation) -> Status Hubungkan Akun -> STATUS', async () => {
+    const retailCols = [
+      { key: 'col_0', label: 'Sumber Data', rawLabel: 'Sumber Data', index: 0, isUnnamed: false },
+      { key: 'col_1', label: 'idTiket', rawLabel: 'idTiket', index: 1, isUnnamed: false },
+      { key: 'col_2', label: 'idPelanggan', rawLabel: 'idPelanggan', index: 2, isUnnamed: false },
+      { key: 'col_3', label: 'namaPelanggan', rawLabel: 'namaPelanggan', index: 3, isUnnamed: false },
+      { key: 'col_8', label: 'namaSBU', rawLabel: 'namaSBU', index: 8, isUnnamed: false },
+    ];
+    const retailBatch: CxBatchRecord = {
+      ...sampleBatch,
+      id: 'cxb_belum_route',
+      columns: retailCols,
+    };
+    const retailTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_belum_flow',
+      batchId: 'cxb_belum_route',
+      ticketNo: 'RPH88NEW',
+      customerName: 'SITI AMINAH',
+      customerPhone: '0812999888',
+      sourceCategory: 'GANGGUAN',
+      assignedToName: 'Rina CX',
+      cells: {
+        col_0: 'List Ticketing Retail',
+        col_1: 'RPH88NEW',
+        col_2: '121000999',
+        col_3: 'SITI AMINAH',
+        col_8: 'JAWA BAGIAN TENGAH',
+      },
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [retailBatch] });
+    vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [retailTicket],
+      totalItems: 1,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+    });
+    const submitSpy = vi.spyOn(apiClient, 'cxSubmitTicketForm').mockResolvedValue({
+      ticket: { ...retailTicket, callStatus: 'completed', formSubmittedAt: now },
+    });
+
+    renderAgentAt('/bucket', readyAgentUser);
+
+    await waitFor(() => {
+      expect(screen.getAllByText('RPH88NEW').length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: /^Call Terhubung$/i })[0]);
+    fireEvent.click(screen.getByRole('radio', { name: /^Benar$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Nama Responder Benar/i }));
+    fireEvent.click(screen.getByRole('radio', { name: /^Normal$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Kesediaan mengikuti survei/i }));
+    fireEvent.click(screen.getByRole('radio', { name: /^Bersedia$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Bersedia mengikuti survei/i }));
+    fireEvent.click(screen.getByRole('radio', { name: /^Tidak ada petugas yang datang$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Pilihan Kontak/i }));
+    fireEvent.click(screen.getByRole('radio', { name: /^Petugas Gangguan$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Data ICRM/i }));
+
+    // Data ICRM -> Belum -> Download MyICON+ -> Penggunaan MyICON+ -> Panduan (sec_23)
+    fireEvent.click(screen.getByRole('radio', { name: /^Belum$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Download MyICON\+/i }));
+    fireEvent.click(screen.getByRole('radio', { name: /^Belum$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Penggunaan MyICON\+/i }));
+    fireEvent.click(screen.getByRole('radio', { name: /^Belum$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke Panduan menggunakan aplikasi MyICON\+/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Panduan Agent — Penggunaan Akun Aplikasi MyICON\+/i)).toBeInTheDocument();
+    });
+
+    // Panduan (sec_23) routes into CSAT dan NPS (sec_25)
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke CSAT dan NPS/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 25: CSAT dan NPS/i)).toBeInTheDocument();
+    });
+
+    // Validates CSAT, NPS, and Saran ICONNET before allowing advance
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke STATUS HUBUNGKAN AKUN MYICON\+/i }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/Skala CSAT \(1-4\) wajib dipilih/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /^CSAT 3$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke STATUS HUBUNGKAN AKUN MYICON\+/i }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/Skala NPS \(1-10\) wajib dipilih/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /^NPS 10$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke STATUS HUBUNGKAN AKUN MYICON\+/i }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/Saran untuk meningkatkan layanan ICONNET wajib diisi/i);
+
+    fireEvent.change(screen.getByLabelText(/Silakan memberikan saran untuk meningkatkan layanan ICONNET/i), {
+      target: { value: 'Sudah terbantu panduan' },
+    });
+
+    // CSAT dan NPS routes to STATUS HUBUNGKAN AKUN MYICON+ (sec_24), then STATUS (sec_26), then KETERANGAN (sec_27)
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke STATUS HUBUNGKAN AKUN MYICON\+/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 24: STATUS HUBUNGKAN AKUN MYICON\+/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('radio', { name: /^Berhasil$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke STATUS$/i }));
+
+    fireEvent.click(screen.getByRole('radio', { name: /^Lengkap$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut ke KETERANGAN/i }));
+    fireEvent.change(screen.getByLabelText(/Masukkan keterangan tambahan/i), {
+      target: { value: 'Panduan MyICON+ berhasil dan CSAT/NPS terisi' },
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Tidak perlu tindak lanjut NS/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Simpan Form Konfirmasi/i }));
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith(
+        'cxt_belum_flow',
+        expect.objectContaining({
+          formAnswers: expect.objectContaining({
+            icrmSudahHubungkanMyIcon: 'Belum',
+            downloadMyIcon: 'Belum',
+            penggunaanMyIcon: 'Belum',
+            csatScore: 3,
+            npsScore: 10,
+            saranIconnet: 'Sudah terbantu panduan',
+            statusHubungkanAkun: 'Berhasil',
+            statusKelengkapan: 'Lengkap',
+          }),
+        }),
+      );
+    });
+  }, 15000);
 });

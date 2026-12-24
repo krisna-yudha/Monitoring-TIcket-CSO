@@ -224,6 +224,58 @@ export type CxCallOutcome =
   | 'minta_callback';
 export type CxConformityStatus = 'sesuai' | 'tidak_sesuai' | 'belum_terkonfirmasi';
 
+export interface CxGangguanFormAnswers {
+  formVersion?: 'gangguan_v1';
+  namaOnlineCso?: string;
+  namaPelanggan?: string;
+  noTelepon?: string;
+  idPelanggan?: string;
+  idTiket?: string;
+  sbu?: string;
+  berhasilTerhubung?: 'Ya' | 'Tidak';
+  greetingStatus?: 'Benar' | 'Salah';
+  kondisiInternet?: 'Normal' | 'Normal tapi kendala' | 'Belum normal';
+  namaResponderLain?: string;
+  mengetahuiProses?: 'Ya, mengetahui' | 'Tidak mengetahui';
+  bersediaKontakLain?: 'Ya' | 'Tidak';
+  kontakAlternatif?: string;
+  bersediaSurvei?: 'Bersedia' | 'Tidak bersedia';
+  bersediaDihubungiLain?: 'Ya' | 'Tidak';
+  waktuDihubungi?: string;
+  adaPetugasDatang?: 'Ada petugas yang datang' | 'Tidak ada petugas yang datang';
+  pilihanKontak?: 'Contact Center' | 'Sales ICONNET' | 'Petugas Gangguan';
+  kanalCc?:
+    | 'Telepon'
+    | 'Whatsapp'
+    | 'Website Chat'
+    | 'Instagram'
+    | 'Email'
+    | 'PLN Mobile'
+    | 'MyICON+';
+  ccMudahTerhubung?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  ccCepatRespon?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  ccMemberiSolusi?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  icrmSudahHubungkanMyIcon?: 'Sudah' | 'Belum';
+  puasMyIcon?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  fiturBermanfaatMyIcon?: string;
+  kendalaMyIcon?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  detailKendalaMyIcon?: string;
+  saranMyIcon?: string;
+  downloadMyIcon?: 'Sudah' | 'Belum' | 'Tidak tahu' | 'Tidak terjawab';
+  penggunaanMyIcon?: 'Sudah' | 'Belum' | 'Tidak tahu' | 'Tidak terjawab';
+  statusHubungkanAkun?:
+    | 'Berhasil'
+    | 'Tidak berhasil'
+    | 'Tidak dipandu / Hanya edukasi cara pemakaian MyICON+'
+    | 'Tidak terjawab';
+  csatScore?: number;
+  npsScore?: number;
+  saranIconnet?: string;
+  statusKelengkapan?: 'Lengkap' | 'Tidak lengkap';
+  keteranganTambahan?: string;
+  tindakLanjutNs?: string[];
+}
+
 export interface CxTicketRecord {
   id: string;
   batchId: string;
@@ -249,6 +301,7 @@ export interface CxTicketRecord {
   discrepancyReason: string | null;
   agentNotes: string | null;
   callbackAt: string | null;
+  formAnswers?: CxGangguanFormAnswers | null;
   formSubmittedAt: string | null;
   formUpdatedAt: string | null;
   formUpdatedByUserId: string | null;

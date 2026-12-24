@@ -8,6 +8,60 @@ export interface DatabaseHandle {
   close: () => Promise<void>;
 }
 
+const DEFAULT_MAX_CHUNK_ROWS = 100;
+const DEFAULT_MAX_CHUNK_BYTES = 320 * 1024;
+
+/**
+ * Splits multi-row INSERT payloads by both row count and serialized byte budget
+ * so batched writes stay safely below MariaDB/MySQL default max_allowed_packet (1 MB).
+ */
+export function chunkByByteBudget<T>(
+  items: T[],
+  estimateBytes: (item: T) => number,
+  maxRows: number = DEFAULT_MAX_CHUNK_ROWS,
+  maxBytes: number = DEFAULT_MAX_CHUNK_BYTES,
+): T[][] {
+  if (items.length === 0) return [];
+  const chunks: T[][] = [];
+  let current: T[] = [];
+  let currentBytes = 0;
+
+  for (const item of items) {
+    const itemBytes = Math.max(128, estimateBytes(item));
+    if (
+      current.length > 0 &&
+      (current.length >= maxRows || currentBytes + itemBytes > maxBytes)
+    ) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(item);
+    currentBytes += itemBytes;
+  }
+
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
+export async function safeRollback(conn: PoolConnection): Promise<void> {
+  try {
+    await conn.rollback();
+  } catch {
+    // Connection may already be closed after a transport reset.
+  }
+}
+
+export function safeRelease(conn: PoolConnection): void {
+  try {
+    conn.release();
+  } catch {
+    // Ignore double-release or closed connection pool cleanup.
+  }
+}
+
 function escapeMysqlIdentifier(name: string): string {
   if (!/^[a-zA-Z0-9_]+$/.test(name)) {
     throw new Error(`Invalid database identifier: ${name}`);
@@ -232,6 +286,7 @@ export function createDatabaseHandle(config: ServerConfig): DatabaseHandle {
         discrepancy_reason TEXT NULL,
         agent_notes TEXT NULL,
         callback_at VARCHAR(40) NULL,
+        form_answers_json LONGTEXT NULL,
         form_submitted_at VARCHAR(40) NULL,
         form_updated_at VARCHAR(40) NULL,
         form_updated_by_user_id VARCHAR(64) NULL,
@@ -255,6 +310,18 @@ export function createDatabaseHandle(config: ServerConfig): DatabaseHandle {
         updated_at VARCHAR(40) NOT NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+
+    const [answerColRows] = await conn.query(
+      `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'cx_tickets' AND COLUMN_NAME = 'form_answers_json'
+       LIMIT 1`,
+      [config.db.database],
+    );
+    if ((answerColRows as Array<unknown>).length === 0) {
+      await conn.query(
+        'ALTER TABLE cx_tickets ADD COLUMN form_answers_json LONGTEXT NULL AFTER callback_at',
+      );
+    }
   };
 
   const seedInitialRecords = async (conn: PoolConnection) => {

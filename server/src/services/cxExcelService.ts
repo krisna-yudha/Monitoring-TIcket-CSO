@@ -2,6 +2,8 @@ import ExcelJS from 'exceljs';
 import Papa from 'papaparse';
 import type {
   CxColumnMapping,
+  CxEliminationConfig,
+  CxEliminationFilterRule,
   CxTicketRecord,
   SpreadsheetColumn,
 } from '../types/domain.js';
@@ -268,6 +270,70 @@ export function suggestColumnMapping(columns: SpreadsheetColumn[]): CxColumnMapp
   };
 }
 
+export function buildDefaultFrdEliminationConfig(
+  columns: SpreadsheetColumn[],
+): CxEliminationConfig {
+  const norm = (label: string) => label.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const findCol = (checks: Array<(n: string) => boolean>) => {
+    for (const check of checks) {
+      const found = columns.find((c) => check(norm(c.label)));
+      if (found) return found;
+    }
+    return null;
+  };
+
+  const filterRules: CxEliminationFilterRule[] = [];
+
+  const pelaporCol = findCol([
+    (n) => n === 'namapelapor',
+    (n) => n.includes('pelapor'),
+  ]);
+  if (pelaporCol) {
+    filterRules.push({
+      id: 'frd_pelapor_sbu_bumdes_mitra',
+      columnKey: pelaporCol.key,
+      operator: 'contains',
+      values: ['SBU', 'BUMDES', 'MITRA'],
+      reason: 'Pelapor mengandung SBU / BUMDES / MITRA',
+    });
+  }
+
+  const pelangganCol = findCol([
+    (n) => n === 'namapelanggan',
+    (n) => n === 'namacustomer',
+    (n) => n === 'pelanggan',
+  ]);
+  if (pelangganCol) {
+    filterRules.push({
+      id: 'frd_pelanggan_non_pelanggan',
+      columnKey: pelangganCol.key,
+      operator: 'contains',
+      values: ['Non Pelanggan'],
+      reason: 'Nama pelanggan: Non Pelanggan',
+    });
+  }
+
+  const typeCol = findCol([
+    (n) => n === 'tipemutasi' || n === 'type' || n === 'tipe' || n === 'tipemutasiactivation',
+  ]);
+  if (typeCol) {
+    filterRules.push({
+      id: 'frd_activation_type_deaktivasi_relokasi',
+      columnKey: typeCol.key,
+      operator: 'contains',
+      values: ['Deaktivasi', 'Relokasi'],
+      reason: 'Tipe activation: Deaktivasi / Relokasi',
+    });
+  }
+
+  return {
+    dedupeByKeys: [],
+    requiredNonEmptyKeys: [],
+    filterMode: 'eliminate_matching',
+    filterRules,
+  };
+}
+
 export interface ParsedExcelWorksheetResult {
   sheetNames: string[];
   activeSheetName: string;
@@ -459,7 +525,8 @@ export function combineParsedExcelWorksheets(
           const srcKey = srcColByNorm.get(cand);
           if (srcKey) {
             const v = (srcRow.cells[srcKey] ?? '').trim();
-            if (v && v !== '-') {
+            const isEncryptedHex = i === 3 && /^0x[0-9a-f]{16,}/i.test(v);
+            if (v && v !== '-' && !isEncryptedHex) {
               resolvedVal = v;
               break;
             }
@@ -671,49 +738,135 @@ const CONFORMITY_LABELS: Record<string, string> = {
   belum_terkonfirmasi: 'Belum Terkonfirmasi',
 };
 
+const GANGGUAN_GFORM_EXPORT_HEADERS = [
+  'Timestamp',
+  'Nama Online CSO',
+  'Nama Pelanggan',
+  'No telepon',
+  'ID Pelanggan',
+  'ID Tiket',
+  'SBU',
+  'Apakah berhasil terhubung ?',
+  'Apakah benar saat ini terhubung dengan Bapak/Ibu <Nama Pelanggan>?',
+  'Apakah saat ini internet di rumah sudah normal ?',
+  'Lalu dengan siapa saat ini saya berbicara?',
+  'Apakah Bapak/Ibu mengetahui proses penanganan gangguan ICONNET di rumah?',
+  'Apakah kami bisa meminta nomor telepon Bapak/ibu yang mengetahui penanganan gangguan di rumah Bapak/Ibu?',
+  'Nama dan No telepon yang bisa dihubungi',
+  'Apakah Bapak/ Ibu bersedia mengikuti survei?',
+  'Apakah kami dapat menghubungi Bpk /Ibu di jam yang lain?',
+  'Waktu yang diinginkan untuk dihubungi kembali (tanggal dan jam)',
+  'Apakah terdapat petugas gangguan yang datang ke rumah Bapak/ Ibu?',
+  'Ketika terkendala jaringan internet, Bapak/ ibu menghubungi ke Contact Center , Sales atau Petugas gangguan?',
+  'Media apa yang digunakan ketika bapak/ ibu melapor ke Contact Center?',
+  'Apakah Bapak/Ibu mudah terhubung dengan Agent Customer Service kami?',
+  'Apakah Customer Service kami cepat dalam merespon pertanyaan Bapak/ Ibu?',
+  'Apakah Customer Service kami memberikan solusi yang Bapak/ibu dibutuhkan?',
+  'Apakah pada ICRM Customer Information, pelanggan sudah menghubungkan akun MyICON+?',
+  'Apakah Bapak/Ibu puas terhadap aplikasi MYICON+?',
+  'Fitur apa yang sangat bermanfaat untuk bapak/ibu?',
+  'Apakah Bapak/Ibu pernah mengalami kendala pada saat menggunakan aplikasi MYICON+?',
+  'Mohon informasikan kendala yang pernah dialami',
+  'Saran terhadap MyICON+',
+  'Apakah Bapak/Ibu sudah mengunduh aplikasi MyICON+ ?',
+  'Apakah Bapak/Ibu sudah pernah menggunakan aplikasi MyICON+?',
+  'Setelah diberikan panduan, apakah pelanggan berhasil menghubungkan akun?',
+  'CSAT (Skala 1-4)',
+  'NPS (Skala 1-10)',
+  'Saran untuk meningkatkan layanan ICONNET',
+  'Apakah survei ini lengkap?',
+  'Masukkan keterangan tambahan',
+  'Apakah memerlukan tindak lanjut Negative Solver?',
+] as const;
+
+function sanitizeExportText(value?: string | null): string {
+  const trimmed = (value ?? '').trim();
+  if (!trimmed || /^0x[0-9a-f]{16,}/i.test(trimmed)) return '';
+  return trimmed;
+}
+
 function buildExportMatrix(
   tickets: CxTicketRecord[],
-  extraColumns: SpreadsheetColumn[],
+  _extraColumns: SpreadsheetColumn[],
 ): { headers: string[]; rows: string[][] } {
-  const fixedHeaders = [
+  const systemSummaryHeaders = [
     'Batch',
-    'No Tiket',
-    'Nama Customer',
-    'No Telepon',
-    'Kategori Sumber',
-    'Agent CX',
-    'Status Antrean',
+    'Sumber Data',
+    'Produk',
     'Jenis Layanan',
+    'Status Antrean',
     'Status Panggilan',
     'Kesesuaian',
     'Alasan Ketidaksesuaian',
-    'Catatan Agent',
     'Jadwal Callback',
-    'Waktu Submit',
   ];
-  const headers = [...fixedHeaders, ...extraColumns.map((c) => c.label)];
+  const headers = [...GANGGUAN_GFORM_EXPORT_HEADERS, ...systemSummaryHeaders];
 
   const rows = tickets.map((ticket) => {
-    const fixedValues = [
+    const ans = ticket.formAnswers ?? {};
+    const safeCustomer =
+      sanitizeExportText(ans.namaPelanggan) || sanitizeExportText(ticket.customerName);
+    const gformValues = [
+      ticket.formUpdatedAt || ticket.formSubmittedAt || '',
+      ans.namaOnlineCso ?? ticket.assignedToName ?? '',
+      safeCustomer,
+      ans.noTelepon ?? ticket.customerPhone ?? '',
+      ans.idPelanggan ?? sanitizeExportText(ticket.cells.col_2),
+      ans.idTiket ?? ticket.ticketNo ?? '',
+      ans.sbu ?? '',
+      ans.berhasilTerhubung ??
+        (ticket.callOutcome === 'tersambung'
+          ? 'Ya'
+          : ticket.callOutcome
+            ? 'Tidak'
+            : ''),
+      ans.greetingStatus ?? '',
+      ans.kondisiInternet ?? '',
+      ans.namaResponderLain ?? '',
+      ans.mengetahuiProses ?? '',
+      ans.bersediaKontakLain ?? '',
+      ans.kontakAlternatif ?? '',
+      ans.bersediaSurvei ?? '',
+      ans.bersediaDihubungiLain ?? '',
+      ans.waktuDihubungi ?? '',
+      ans.adaPetugasDatang ?? '',
+      ans.pilihanKontak ?? '',
+      ans.kanalCc ?? '',
+      ans.ccMudahTerhubung ?? '',
+      ans.ccCepatRespon ?? '',
+      ans.ccMemberiSolusi ?? '',
+      ans.icrmSudahHubungkanMyIcon ?? '',
+      ans.puasMyIcon ?? '',
+      ans.fiturBermanfaatMyIcon ?? '',
+      ans.kendalaMyIcon ?? '',
+      ans.detailKendalaMyIcon ?? '',
+      ans.saranMyIcon ?? '',
+      ans.downloadMyIcon ?? '',
+      ans.penggunaanMyIcon ?? '',
+      ans.statusHubungkanAkun ?? '',
+      ans.csatScore !== undefined ? String(ans.csatScore) : '',
+      ans.npsScore !== undefined ? String(ans.npsScore) : '',
+      ans.saranIconnet ?? '',
+      ans.statusKelengkapan ?? '',
+      ans.keteranganTambahan ?? ticket.agentNotes ?? '',
+      (ans.tindakLanjutNs ?? []).join('; '),
+    ];
+    const systemSummaryValues = [
       ticket.batchName ?? ticket.batchId,
-      ticket.ticketNo ?? '',
-      ticket.customerName ?? '',
-      ticket.customerPhone ?? '',
-      ticket.sourceCategory ?? '',
-      ticket.assignedToName ?? '',
-      CALL_STATUS_LABELS[ticket.callStatus] ?? ticket.callStatus,
+      sanitizeExportText(ticket.cells.col_0),
+      sanitizeExportText(ticket.cells.col_7),
       ticket.serviceType ? (SERVICE_TYPE_LABELS[ticket.serviceType] ?? ticket.serviceType) : '',
+      CALL_STATUS_LABELS[ticket.callStatus] ?? ticket.callStatus,
       ticket.callOutcome ? (CALL_OUTCOME_LABELS[ticket.callOutcome] ?? ticket.callOutcome) : '',
       ticket.conformityStatus
         ? (CONFORMITY_LABELS[ticket.conformityStatus] ?? ticket.conformityStatus)
         : '',
       ticket.discrepancyReason ?? '',
-      ticket.agentNotes ?? '',
       ticket.callbackAt ?? '',
-      ticket.formSubmittedAt ?? '',
     ];
-    const dynamicValues = extraColumns.map((col) => ticket.cells[col.key] ?? '');
-    return [...fixedValues, ...dynamicValues].map((v) => sanitizeSpreadsheetFormulaValue(v));
+    return [...gformValues, ...systemSummaryValues].map((v) =>
+      sanitizeSpreadsheetFormulaValue(v),
+    );
   });
 
   return { headers, rows };
