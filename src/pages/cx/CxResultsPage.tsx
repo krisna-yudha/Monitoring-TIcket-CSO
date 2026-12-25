@@ -162,8 +162,21 @@ export function CxResultsPage() {
         q: search || undefined,
       });
       const stamp = new Date().toISOString().slice(0, 10);
-      downloadBlobFile(blob, `hasil-cx-${stamp}.${format}`);
-      showToast({ title: `Ekspor .${format} selesai`, tone: 'success' });
+      const categorySuffix =
+        serviceType === 'keluhan'
+          ? '-gangguan'
+          : serviceType === 'new_activation'
+            ? '-aktivasi'
+            : '';
+      downloadBlobFile(blob, `hasil-cx${categorySuffix}-${stamp}.${format}`);
+      showToast({
+        title: `Ekspor .${format} selesai`,
+        description:
+          format === 'xlsx' && !serviceType
+            ? 'Sheet Survei Gangguan & Survei Aktivasi dipisah sesuai form masing-masing.'
+            : undefined,
+        tone: 'success',
+      });
     } catch (err) {
       const msg = err instanceof ApiClientError ? err.message : 'Gagal mengekspor laporan.';
       showToast({ title: 'Ekspor gagal', description: msg, tone: 'error' });
@@ -442,17 +455,23 @@ export function CxResultsPage() {
                           ) : (
                             '—'
                           )}
-                          {ans?.kondisiInternet ? (
+                          {ans?.layananBisaDigunakan || ans?.kondisiInternet ? (
                             <p className="text-[11px] font-medium text-text-primary">
-                              {ans.kondisiInternet}
+                              {ans?.layananBisaDigunakan ?? ans?.kondisiInternet}
+                              {ans?.realisasiPemasangan ? ` • ${ans.realisasiPemasangan}` : ''}
                             </p>
                           ) : null}
-                          {ans?.statusKelengkapan || ans?.csatScore !== undefined ? (
+                          {ans?.statusKelengkapan ||
+                          ans?.statusHubungkanAkun ||
+                          ans?.csatScore !== undefined ? (
                             <p className="text-[11px] text-text-secondary">
                               {[
                                 ans?.statusKelengkapan ? `Survei: ${ans.statusKelengkapan}` : '',
                                 ans?.csatScore !== undefined ? `CSAT ${ans.csatScore}` : '',
                                 ans?.npsScore !== undefined ? `NPS ${ans.npsScore}` : '',
+                                ans?.statusHubungkanAkun
+                                  ? `MyICON+: ${ans.statusHubungkanAkun}`
+                                  : '',
                               ]
                                 .filter(Boolean)
                                 .join(' • ')}

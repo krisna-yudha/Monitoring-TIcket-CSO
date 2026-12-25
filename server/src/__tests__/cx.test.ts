@@ -693,6 +693,135 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     expect(xlsxBuf.byteLength).toBeGreaterThan(100);
   });
 
+  it('exports Aktivasi GForm columns & separate worksheets for mixed Gangguan and Aktivasi results', async () => {
+    const cols: SpreadsheetColumn[] = [
+      { key: 'col_0', label: 'Sumber Data', rawLabel: 'Sumber Data', index: 0, isUnnamed: false },
+    ];
+    const aktivasiTicket: CxTicketRecord = {
+      id: 't_akt_1',
+      batchId: 'b1',
+      batchName: 'Batch Combined',
+      rowNumber: 1,
+      cells: { col_0: 'Installation List' },
+      ticketNo: 'B260911',
+      customerName: 'SITI AMINAH',
+      customerPhone: '08139998887',
+      sourceCategory: 'AKTIVASI',
+      sourceDate: null,
+      isEliminated: false,
+      eliminationReason: null,
+      distributionStatus: 'assigned',
+      assignedToUserId: 'u1',
+      assignedToName: 'Rina CX',
+      assignedByUserId: 'u1',
+      assignedAt: '2026-12-25T00:00:00.000Z',
+      callStatus: 'completed',
+      serviceType: 'new_activation',
+      callOutcome: 'tersambung',
+      conformityStatus: 'sesuai',
+      discrepancyReason: null,
+      agentNotes: 'Aktivasi berjalan lancar',
+      callbackAt: null,
+      formAnswers: {
+        formVersion: 'aktivasi_v1',
+        namaOnlineCso: 'Rina CX',
+        namaPelanggan: 'SITI AMINAH',
+        noTelepon: '08139998887',
+        idPelanggan: '31120099887',
+        idPermohonan: 'B260911',
+        sbu: 'Jawa Tengah',
+        berhasilTerhubung: 'Ya',
+        greetingStatus: 'Benar',
+        bersediaSurvei: 'Bersedia',
+        layananBisaDigunakan: 'Bisa',
+        mudahMendaftar: 'Ya',
+        mediaPendaftaran: 'PLN Mobile',
+        petugasCepatSurveiInstalasi: 'Ya',
+        petugasMintaBiayaTip: 'Tidak',
+        penjelasanKetentuanBerlangganan: 'Ya',
+        realisasiPemasangan: '1 - 3 hari',
+        pemasanganPerangkatRapi: 'Ya',
+        petugasRamahSopan: 'Ya',
+        petugasPakaiSeragamApd: 'Ya',
+        kecepatanSesuaiPaket: 'Ya',
+        pernahHubungiCc: 'Tidak',
+        downloadMyIcon: 'Sudah',
+        penggunaanMyIcon: 'Sudah',
+        hubungkanAkunMyIcon: 'Sudah',
+        namaAkunSesuaiDidaftarkan: 'Ya',
+        csatScore: 4,
+        npsScore: 10,
+        saranIconnet: 'Sudah baik',
+        statusHubungkanAkun: 'Berhasil',
+        statusKelengkapan: 'Lengkap',
+        keteranganTambahan: 'Aktivasi selesai sesuai form',
+        tindakLanjutNs: ['Tidak perlu tindak lanjut NS'],
+      },
+      formSubmittedAt: '2026-12-25T01:00:00.000Z',
+      formUpdatedAt: '2026-12-25T01:00:00.000Z',
+      formUpdatedByUserId: 'u1',
+      createdAt: '2026-12-25T00:00:00.000Z',
+      updatedAt: '2026-12-25T01:00:00.000Z',
+    };
+
+    const gangguanTicket: CxTicketRecord = {
+      ...aktivasiTicket,
+      id: 't_gng_1',
+      cells: { col_0: 'List Ticketing Retail' },
+      ticketNo: 'RPH79KJ3',
+      sourceCategory: 'GANGGUAN',
+      serviceType: 'keluhan',
+      formAnswers: {
+        formVersion: 'gangguan_v1',
+        namaOnlineCso: 'Rina CX',
+        namaPelanggan: 'FAIZAL AKBAR',
+        noTelepon: '08123456789',
+        idPelanggan: '121000465307',
+        idTiket: 'RPH79KJ3',
+        sbu: 'Jawa Barat',
+        berhasilTerhubung: 'Ya',
+        greetingStatus: 'Benar',
+        kondisiInternet: 'Normal',
+      },
+    };
+
+    // Aktivasi-only CSV uses dedicated Aktivasi GForm headers in exact diagram sequence
+    const aktivasiCsv = buildCxResultsCsv([aktivasiTicket], cols, {
+      serviceType: 'new_activation',
+    });
+    const aktivasiHeader = aktivasiCsv.replace(/^\uFEFF/, '').split(/\r?\n/)[0] ?? '';
+    expect(aktivasiHeader.startsWith(
+      'Timestamp,Nama Online CSO,Nama Pelanggan,No telepon,ID Pelanggan,ID Permohonan,SBU,Apakah berhasil terhubung ?',
+    )).toBe(true);
+    expect(aktivasiCsv).toContain('PLN Mobile');
+    expect(aktivasiCsv).toContain('1 - 3 hari');
+    expect(aktivasiCsv).toContain('B260911');
+
+    // Mixed XLSX produces strictly separated per-form sheets (Survei Gangguan & Survei Aktivasi) without mixing headers
+    const mixedBuf = await buildCxResultsWorkbook([gangguanTicket, aktivasiTicket], cols);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(mixedBuf as unknown as ArrayBuffer);
+    expect(wb.worksheets.map((w) => w.name)).toEqual([
+      'Survei Gangguan',
+      'Survei Aktivasi',
+    ]);
+    const gngSheet = wb.getWorksheet('Survei Gangguan');
+    expect(gngSheet?.rowCount).toBe(2);
+    expect(gngSheet?.getRow(1).values).toContain('ID Tiket');
+    expect(gngSheet?.getRow(1).values).not.toContain('Media apa yang digunakan untuk pendaftaran?');
+    expect(gngSheet?.getRow(2).values).toContain('RPH79KJ3');
+
+    const aktSheet = wb.getWorksheet('Survei Aktivasi');
+    expect(aktSheet?.rowCount).toBe(2);
+    expect(aktSheet?.getRow(1).values).toContain('ID Permohonan');
+    expect(aktSheet?.getRow(1).values).toContain('Media apa yang digunakan untuk pendaftaran?');
+    expect(aktSheet?.getRow(1).values).not.toContain(
+      'Apakah saat ini internet di rumah sudah normal ?',
+    );
+    expect(aktSheet?.getRow(2).values).toContain('PLN Mobile');
+    expect(aktSheet?.getRow(2).values).toContain('B260911');
+  });
+
   it('parses UTF-16LE TSV .xls files matching InstallationList and ListTicketingRetail structures', async () => {
     const installTsv = [
       'idpermohonanproduk\tidpermohonan\tnama\ttanggalpermohonan\tnamasbu\tteleponhp\tprovinsi\tnamaproduk\tstatuspermohonan\ttipemutasi\tstatuspa\ttanggalaktivasi',

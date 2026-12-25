@@ -788,125 +788,388 @@ const GANGGUAN_GFORM_EXPORT_HEADERS = [
   'Apakah memerlukan tindak lanjut Negative Solver?',
 ] as const;
 
+const AKTIVASI_GFORM_EXPORT_HEADERS = [
+  'Timestamp',
+  'Nama Online CSO',
+  'Nama Pelanggan',
+  'No telepon',
+  'ID Pelanggan',
+  'ID Permohonan',
+  'SBU',
+  'Apakah berhasil terhubung ?',
+  'Apakah benar saat ini terhubung dengan Bapak/Ibu <Nama Pelanggan>?',
+  'Lalu dengan siapa saat ini saya berbicara?',
+  'Apakah Bapak/Ibu mengetahui proses pemasangan ICONNET di rumah?',
+  'Apakah kami bisa meminta nomor telepon Bapak/ibu yang mengetahui proses pemasangannya?',
+  'Nama dan No telepon yang bisa dihubungi',
+  'Apakah Bapak/ Ibu bersedia mengikuti survei?',
+  'Apakah kami dapat menghubungi Bpk /Ibu di jam yang lain?',
+  'Waktu yang diinginkan untuk dihubungi kembali (tanggal dan jam)',
+  'Apakah layanan ICONNET Bapak/Ibu sudah bisa digunakan?',
+  'Apakah Bapak/Ibu ingin melanjutkan survei ini? (Terdapat kendala)',
+  'Apakah Bapak/Ibu mudah dalam mendaftar layanan ICONNET?',
+  'Media apa yang digunakan untuk pendaftaran?',
+  'Setelah melakukan pembayaran, apakah petugas cepat melakukan survei ke lokasi dan instalasi?',
+  'Apakah petugas meminta/menerima tambahan biaya / tip sebelum meninggalkan lokasi?',
+  'Apakah Bapak/ibu mendapatkan penjelasan terkait ketentuan berlangganan oleh petugas ?',
+  'Berapa lama realisasi pemasangan internet di rumah Bapak/ibu sejak pembayaran?',
+  'Apakah petugas melakukan pemasangan perangkat dengan rapi?',
+  'Apakah petugas ramah dan sopan ?',
+  'Apakah petugas yang datang menggunakan seragam dan atribut perlindungan diri?',
+  'Apakah kecepatan internet yang didapatkan sesuai dengan paket yang dipilih?',
+  'Apakah Bapak/ibu pernah menghubungi Contact Center ICONNET',
+  'Apakah Bapak/Ibu sudah mengunduh aplikasi MyICON+ ?',
+  'Apakah Bapak/Ibu sudah pernah menggunakan aplikasi MyICON+?',
+  'Apakah Bapak/Ibu sudah menghubungkan akun pada aplikasi MyICON+?',
+  'Apakah nama pelanggan yang tertera pada akun terhubung sesuai dengan nama yang didaftarkan?',
+  'CSAT (Skala 1-4)',
+  'NPS (Skala 1-10)',
+  'Saran untuk meningkatkan layanan ICONNET',
+  'Setelah diberikan panduan, apakah pelanggan berhasil menghubungkan akun?',
+  'Apakah survei ini lengkap?',
+  'Masukkan keterangan tambahan',
+  'Apakah memerlukan tindak lanjut Negative Solver?',
+] as const;
+
+const AKTIVASI_EXTRA_UNIFIED_HEADERS = [
+  'ID Permohonan (Aktivasi)',
+  'Apakah layanan ICONNET Bapak/Ibu sudah bisa digunakan?',
+  'Apakah Bapak/Ibu ingin melanjutkan survei ini? (Terdapat kendala)',
+  'Apakah Bapak/Ibu mudah dalam mendaftar layanan ICONNET?',
+  'Media apa yang digunakan untuk pendaftaran?',
+  'Setelah melakukan pembayaran, apakah petugas cepat melakukan survei ke lokasi dan instalasi?',
+  'Apakah Bapak/ibu mendapatkan penjelasan terkait ketentuan berlangganan oleh petugas ?',
+  'Berapa lama realisasi pemasangan internet di rumah Bapak/ibu sejak pembayaran?',
+  'Apakah petugas melakukan pemasangan perangkat dengan rapi?',
+  'Apakah kecepatan internet yang didapatkan sesuai dengan paket yang dipilih?',
+  'Apakah Bapak/ibu pernah menghubungi Contact Center ICONNET',
+  'Apakah Bapak/Ibu sudah menghubungkan akun pada aplikasi MyICON+?',
+  'Apakah nama pelanggan yang tertera pada akun terhubung sesuai dengan nama yang didaftarkan?',
+] as const;
+
+const SYSTEM_SUMMARY_HEADERS = [
+  'Batch',
+  'Sumber Data',
+  'Produk',
+  'Jenis Layanan',
+  'Status Antrean',
+  'Status Panggilan',
+  'Kesesuaian',
+  'Alasan Ketidaksesuaian',
+  'Jadwal Callback',
+];
+
 function sanitizeExportText(value?: string | null): string {
   const trimmed = (value ?? '').trim();
   if (!trimmed || /^0x[0-9a-f]{16,}/i.test(trimmed)) return '';
   return trimmed;
 }
 
+function buildColumnLookup(extraColumns: SpreadsheetColumn[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const col of extraColumns) {
+    const norm = col.label.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (norm && !map.has(norm)) {
+      map.set(norm, col.key);
+    }
+  }
+  return map;
+}
+
+function pickCellFromLookup(
+  ticket: CxTicketRecord,
+  lookup: Map<string, string>,
+  candidates: string[],
+  fallbackKey?: string,
+): string {
+  for (const name of candidates) {
+    const key = lookup.get(name);
+    if (!key) continue;
+    const val = sanitizeExportText(ticket.cells[key]);
+    if (val) return val;
+  }
+  return fallbackKey ? sanitizeExportText(ticket.cells[fallbackKey]) : '';
+}
+
+function buildSystemSummaryValues(
+  ticket: CxTicketRecord,
+  lookup: Map<string, string>,
+): string[] {
+  return [
+    ticket.batchName ?? ticket.batchId,
+    pickCellFromLookup(ticket, lookup, ['sumberdata', 'sumberpermohonan'], 'col_0'),
+    pickCellFromLookup(ticket, lookup, ['namaproduk', 'produk'], 'col_7'),
+    ticket.serviceType ? (SERVICE_TYPE_LABELS[ticket.serviceType] ?? ticket.serviceType) : '',
+    CALL_STATUS_LABELS[ticket.callStatus] ?? ticket.callStatus,
+    ticket.callOutcome ? (CALL_OUTCOME_LABELS[ticket.callOutcome] ?? ticket.callOutcome) : '',
+    ticket.conformityStatus
+      ? (CONFORMITY_LABELS[ticket.conformityStatus] ?? ticket.conformityStatus)
+      : '',
+    ticket.discrepancyReason ?? '',
+    ticket.callbackAt ?? '',
+  ];
+}
+
+function buildGangguanGformValues(
+  ticket: CxTicketRecord,
+  lookup: Map<string, string>,
+): string[] {
+  const ans = ticket.formAnswers ?? {};
+  const safeCustomer =
+    sanitizeExportText(ans.namaPelanggan) || sanitizeExportText(ticket.customerName);
+  return [
+    ticket.formUpdatedAt || ticket.formSubmittedAt || '',
+    ans.namaOnlineCso ?? ticket.assignedToName ?? '',
+    safeCustomer,
+    ans.noTelepon ?? sanitizeExportText(ticket.customerPhone),
+    ans.idPelanggan ??
+      pickCellFromLookup(ticket, lookup, ['idpelanggan', 'idpelangganproduk', 'idpln'], 'col_2'),
+    ans.idTiket ?? (ticket.serviceType === 'new_activation' ? '' : (ticket.ticketNo ?? '')),
+    ans.sbu ?? '',
+    ans.berhasilTerhubung ??
+      (ticket.callOutcome === 'tersambung'
+        ? 'Ya'
+        : ticket.callOutcome
+          ? 'Tidak'
+          : ''),
+    ans.greetingStatus ?? '',
+    ans.kondisiInternet ?? '',
+    ans.namaResponderLain ?? '',
+    ans.mengetahuiProses ?? '',
+    ans.bersediaKontakLain ?? '',
+    ans.kontakAlternatif ?? '',
+    ans.bersediaSurvei ?? '',
+    ans.bersediaDihubungiLain ?? '',
+    ans.waktuDihubungi ?? '',
+    ans.adaPetugasDatang ?? '',
+    ans.petugasMenghubungiSebelumDatang ?? '',
+    ans.petugasSesuaiJadwal ?? '',
+    ans.petugasCepatDatang ?? '',
+    ans.lamaPetugasDatang ?? '',
+    ans.petugasPakaiSeragamApd ?? '',
+    ans.petugasRamahSopan ?? '',
+    ans.petugasSelesaikanKendala ?? '',
+    ans.petugasMintaBiayaTip ?? '',
+    ans.pilihanKontak ?? '',
+    ans.kanalCc ?? '',
+    ans.ccMudahTerhubung ?? '',
+    ans.ccCepatRespon ?? '',
+    ans.ccMemberiSolusi ?? '',
+    ans.icrmSudahHubungkanMyIcon ?? '',
+    ans.puasMyIcon ?? '',
+    ans.fiturBermanfaatMyIcon ?? '',
+    ans.kendalaMyIcon ?? '',
+    ans.detailKendalaMyIcon ?? '',
+    ans.saranMyIcon ?? '',
+    ans.downloadMyIcon ?? '',
+    ans.penggunaanMyIcon ?? '',
+    ans.statusHubungkanAkun ?? '',
+    ans.csatScore !== undefined ? String(ans.csatScore) : '',
+    ans.npsScore !== undefined ? String(ans.npsScore) : '',
+    ans.saranIconnet ?? '',
+    ans.statusKelengkapan ?? '',
+    ans.keteranganTambahan ?? ticket.agentNotes ?? '',
+    (ans.tindakLanjutNs ?? []).join('; '),
+  ];
+}
+
+function buildAktivasiGformValues(
+  ticket: CxTicketRecord,
+  lookup: Map<string, string>,
+): string[] {
+  const ans = ticket.formAnswers ?? {};
+  const safeCustomer =
+    sanitizeExportText(ans.namaPelanggan) || sanitizeExportText(ticket.customerName);
+  return [
+    ticket.formUpdatedAt || ticket.formSubmittedAt || '',
+    ans.namaOnlineCso ?? ticket.assignedToName ?? '',
+    safeCustomer,
+    ans.noTelepon ?? sanitizeExportText(ticket.customerPhone),
+    ans.idPelanggan ??
+      pickCellFromLookup(
+        ticket,
+        lookup,
+        ['idpelanggan', 'idpelangganproduk', 'idpermohonanproduk', 'idpln'],
+        'col_2',
+      ),
+    ans.idPermohonan ?? (ticket.ticketNo ?? ''),
+    ans.sbu ?? '',
+    ans.berhasilTerhubung ??
+      (ticket.callOutcome === 'tersambung'
+        ? 'Ya'
+        : ticket.callOutcome
+          ? 'Tidak'
+          : ''),
+    ans.greetingStatus ?? '',
+    ans.namaResponderLain ?? '',
+    ans.mengetahuiProses ?? '',
+    ans.bersediaKontakLain ?? '',
+    ans.kontakAlternatif ?? '',
+    ans.bersediaSurvei ?? '',
+    ans.bersediaDihubungiLain ?? '',
+    ans.waktuDihubungi ?? '',
+    ans.layananBisaDigunakan ?? '',
+    ans.lanjutSurveiKendala ?? '',
+    ans.mudahMendaftar ?? '',
+    ans.mediaPendaftaran ?? '',
+    ans.petugasCepatSurveiInstalasi ?? '',
+    ans.petugasMintaBiayaTip ?? '',
+    ans.penjelasanKetentuanBerlangganan ?? '',
+    ans.realisasiPemasangan ?? '',
+    ans.pemasanganPerangkatRapi ?? '',
+    ans.petugasRamahSopan ?? '',
+    ans.petugasPakaiSeragamApd ?? '',
+    ans.kecepatanSesuaiPaket ?? '',
+    ans.pernahHubungiCc ?? '',
+    ans.downloadMyIcon ?? '',
+    ans.penggunaanMyIcon ?? '',
+    ans.hubungkanAkunMyIcon ?? '',
+    ans.namaAkunSesuaiDidaftarkan ?? '',
+    ans.csatScore !== undefined ? String(ans.csatScore) : '',
+    ans.npsScore !== undefined ? String(ans.npsScore) : '',
+    ans.saranIconnet ?? '',
+    ans.statusHubungkanAkun ?? '',
+    ans.statusKelengkapan ?? '',
+    ans.keteranganTambahan ?? ticket.agentNotes ?? '',
+    (ans.tindakLanjutNs ?? []).join('; '),
+  ];
+}
+
+function isAktivasiTicket(ticket: CxTicketRecord): boolean {
+  return ticket.serviceType === 'new_activation' || ticket.formAnswers?.formVersion === 'aktivasi_v1';
+}
+
+function buildAktivasiExtraUnifiedValues(ticket: CxTicketRecord): string[] {
+  const ans = ticket.formAnswers ?? {};
+  return [
+    ans.idPermohonan ?? (isAktivasiTicket(ticket) ? (ticket.ticketNo ?? '') : ''),
+    ans.layananBisaDigunakan ?? '',
+    ans.lanjutSurveiKendala ?? '',
+    ans.mudahMendaftar ?? '',
+    ans.mediaPendaftaran ?? '',
+    ans.petugasCepatSurveiInstalasi ?? '',
+    ans.penjelasanKetentuanBerlangganan ?? '',
+    ans.realisasiPemasangan ?? '',
+    ans.pemasanganPerangkatRapi ?? '',
+    ans.kecepatanSesuaiPaket ?? '',
+    ans.pernahHubungiCc ?? '',
+    ans.hubungkanAkunMyIcon ?? '',
+    ans.namaAkunSesuaiDidaftarkan ?? '',
+  ];
+}
+
+export interface CxExportOptions {
+  serviceType?: 'keluhan' | 'new_activation';
+}
+
+function resolveExportMode(
+  tickets: CxTicketRecord[],
+  options?: CxExportOptions,
+): 'keluhan' | 'new_activation' | 'mixed' {
+  if (options?.serviceType === 'new_activation') return 'new_activation';
+  if (options?.serviceType === 'keluhan') return 'keluhan';
+  if (tickets.length === 0) return 'keluhan';
+  const hasAktivasi = tickets.some((t) => isAktivasiTicket(t));
+  const hasGangguan = tickets.some((t) => !isAktivasiTicket(t));
+  if (hasAktivasi && !hasGangguan) return 'new_activation';
+  if (hasAktivasi && hasGangguan) return 'mixed';
+  return 'keluhan';
+}
+
 function buildExportMatrix(
   tickets: CxTicketRecord[],
-  _extraColumns: SpreadsheetColumn[],
+  extraColumns: SpreadsheetColumn[],
+  mode: 'keluhan' | 'new_activation' | 'mixed' = 'keluhan',
 ): { headers: string[]; rows: string[][] } {
-  const systemSummaryHeaders = [
-    'Batch',
-    'Sumber Data',
-    'Produk',
-    'Jenis Layanan',
-    'Status Antrean',
-    'Status Panggilan',
-    'Kesesuaian',
-    'Alasan Ketidaksesuaian',
-    'Jadwal Callback',
-  ];
-  const headers = [...GANGGUAN_GFORM_EXPORT_HEADERS, ...systemSummaryHeaders];
+  const lookup = buildColumnLookup(extraColumns);
 
-  const rows = tickets.map((ticket) => {
-    const ans = ticket.formAnswers ?? {};
-    const safeCustomer =
-      sanitizeExportText(ans.namaPelanggan) || sanitizeExportText(ticket.customerName);
-    const gformValues = [
-      ticket.formUpdatedAt || ticket.formSubmittedAt || '',
-      ans.namaOnlineCso ?? ticket.assignedToName ?? '',
-      safeCustomer,
-      ans.noTelepon ?? ticket.customerPhone ?? '',
-      ans.idPelanggan ?? sanitizeExportText(ticket.cells.col_2),
-      ans.idTiket ?? ticket.ticketNo ?? '',
-      ans.sbu ?? '',
-      ans.berhasilTerhubung ??
-        (ticket.callOutcome === 'tersambung'
-          ? 'Ya'
-          : ticket.callOutcome
-            ? 'Tidak'
-            : ''),
-      ans.greetingStatus ?? '',
-      ans.kondisiInternet ?? '',
-      ans.namaResponderLain ?? '',
-      ans.mengetahuiProses ?? '',
-      ans.bersediaKontakLain ?? '',
-      ans.kontakAlternatif ?? '',
-      ans.bersediaSurvei ?? '',
-      ans.bersediaDihubungiLain ?? '',
-      ans.waktuDihubungi ?? '',
-      ans.adaPetugasDatang ?? '',
-      ans.petugasMenghubungiSebelumDatang ?? '',
-      ans.petugasSesuaiJadwal ?? '',
-      ans.petugasCepatDatang ?? '',
-      ans.lamaPetugasDatang ?? '',
-      ans.petugasPakaiSeragamApd ?? '',
-      ans.petugasRamahSopan ?? '',
-      ans.petugasSelesaikanKendala ?? '',
-      ans.petugasMintaBiayaTip ?? '',
-      ans.pilihanKontak ?? '',
-      ans.kanalCc ?? '',
-      ans.ccMudahTerhubung ?? '',
-      ans.ccCepatRespon ?? '',
-      ans.ccMemberiSolusi ?? '',
-      ans.icrmSudahHubungkanMyIcon ?? '',
-      ans.puasMyIcon ?? '',
-      ans.fiturBermanfaatMyIcon ?? '',
-      ans.kendalaMyIcon ?? '',
-      ans.detailKendalaMyIcon ?? '',
-      ans.saranMyIcon ?? '',
-      ans.downloadMyIcon ?? '',
-      ans.penggunaanMyIcon ?? '',
-      ans.statusHubungkanAkun ?? '',
-      ans.csatScore !== undefined ? String(ans.csatScore) : '',
-      ans.npsScore !== undefined ? String(ans.npsScore) : '',
-      ans.saranIconnet ?? '',
-      ans.statusKelengkapan ?? '',
-      ans.keteranganTambahan ?? ticket.agentNotes ?? '',
-      (ans.tindakLanjutNs ?? []).join('; '),
-    ];
-    const systemSummaryValues = [
-      ticket.batchName ?? ticket.batchId,
-      sanitizeExportText(ticket.cells.col_0),
-      sanitizeExportText(ticket.cells.col_7),
-      ticket.serviceType ? (SERVICE_TYPE_LABELS[ticket.serviceType] ?? ticket.serviceType) : '',
-      CALL_STATUS_LABELS[ticket.callStatus] ?? ticket.callStatus,
-      ticket.callOutcome ? (CALL_OUTCOME_LABELS[ticket.callOutcome] ?? ticket.callOutcome) : '',
-      ticket.conformityStatus
-        ? (CONFORMITY_LABELS[ticket.conformityStatus] ?? ticket.conformityStatus)
-        : '',
-      ticket.discrepancyReason ?? '',
-      ticket.callbackAt ?? '',
-    ];
-    return [...gformValues, ...systemSummaryValues].map((v) =>
-      sanitizeSpreadsheetFormulaValue(v),
+  if (mode === 'new_activation') {
+    const headers = [...AKTIVASI_GFORM_EXPORT_HEADERS, ...SYSTEM_SUMMARY_HEADERS];
+    const rows = tickets.map((ticket) =>
+      [...buildAktivasiGformValues(ticket, lookup), ...buildSystemSummaryValues(ticket, lookup)].map(
+        (v) => sanitizeSpreadsheetFormulaValue(v),
+      ),
     );
-  });
+    return { headers, rows };
+  }
 
+  if (mode === 'mixed') {
+    const headers = [
+      ...GANGGUAN_GFORM_EXPORT_HEADERS,
+      ...AKTIVASI_EXTRA_UNIFIED_HEADERS,
+      ...SYSTEM_SUMMARY_HEADERS,
+    ];
+    const rows = tickets.map((ticket) =>
+      [
+        ...buildGangguanGformValues(ticket, lookup),
+        ...buildAktivasiExtraUnifiedValues(ticket),
+        ...buildSystemSummaryValues(ticket, lookup),
+      ].map((v) => sanitizeSpreadsheetFormulaValue(v)),
+    );
+    return { headers, rows };
+  }
+
+  const headers = [...GANGGUAN_GFORM_EXPORT_HEADERS, ...SYSTEM_SUMMARY_HEADERS];
+  const rows = tickets.map((ticket) =>
+    [...buildGangguanGformValues(ticket, lookup), ...buildSystemSummaryValues(ticket, lookup)].map(
+      (v) => sanitizeSpreadsheetFormulaValue(v),
+    ),
+  );
   return { headers, rows };
+}
+
+function appendMatrixWorksheet(
+  workbook: ExcelJS.Workbook,
+  title: string,
+  matrix: { headers: string[]; rows: string[][] },
+) {
+  const sheet = workbook.addWorksheet(title, {
+    views: [{ state: 'frozen', ySplit: 1 }],
+  });
+  const headerRow = sheet.addRow(matrix.headers);
+  headerRow.font = { bold: true };
+  for (const row of matrix.rows) {
+    sheet.addRow(row);
+  }
+  sheet.columns.forEach((col) => {
+    col.width = 24;
+  });
 }
 
 export async function buildCxResultsWorkbook(
   tickets: CxTicketRecord[],
   extraColumns: SpreadsheetColumn[],
+  options?: CxExportOptions,
 ): Promise<Buffer> {
   const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet('Hasil Pengisian CX');
-  const { headers, rows } = buildExportMatrix(tickets, extraColumns);
+  const mode = resolveExportMode(tickets, options);
 
-  const headerRow = sheet.addRow(headers);
-  headerRow.font = { bold: true };
-
-  for (const row of rows) {
-    sheet.addRow(row);
+  if (mode === 'new_activation') {
+    appendMatrixWorksheet(
+      workbook,
+      'Survei Aktivasi',
+      buildExportMatrix(tickets, extraColumns, 'new_activation'),
+    );
+  } else if (mode === 'mixed') {
+    const gangguanTickets = tickets.filter((t) => !isAktivasiTicket(t));
+    const aktivasiTickets = tickets.filter((t) => isAktivasiTicket(t));
+    appendMatrixWorksheet(
+      workbook,
+      'Survei Gangguan',
+      buildExportMatrix(gangguanTickets, extraColumns, 'keluhan'),
+    );
+    appendMatrixWorksheet(
+      workbook,
+      'Survei Aktivasi',
+      buildExportMatrix(aktivasiTickets, extraColumns, 'new_activation'),
+    );
+  } else {
+    appendMatrixWorksheet(
+      workbook,
+      'Survei Gangguan',
+      buildExportMatrix(tickets, extraColumns, 'keluhan'),
+    );
   }
-
-  sheet.columns.forEach((col) => {
-    col.width = 20;
-  });
 
   const arrayBuffer = await workbook.xlsx.writeBuffer();
   return Buffer.from(arrayBuffer);
@@ -915,8 +1178,10 @@ export async function buildCxResultsWorkbook(
 export function buildCxResultsCsv(
   tickets: CxTicketRecord[],
   extraColumns: SpreadsheetColumn[],
+  options?: CxExportOptions,
 ): string {
-  const { headers, rows } = buildExportMatrix(tickets, extraColumns);
+  const mode = resolveExportMode(tickets, options);
+  const { headers, rows } = buildExportMatrix(tickets, extraColumns, mode);
   const csv = Papa.unparse({
     fields: headers.map((h) => sanitizeSpreadsheetFormulaValue(h)),
     data: rows,

@@ -279,24 +279,37 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.getByRole('dialog')).toBeInTheDocument();
 
+    fireEvent.change(screen.getByLabelText(/^SBU \*/i), {
+      target: { value: 'Jawa Tengah' },
+    });
     fireEvent.change(screen.getByLabelText(/Penyebab Tidak Terhubung/i), {
       target: { value: 'sibuk' },
     });
-    fireEvent.change(screen.getByLabelText(/Catatan Tindak Lanjut Aktivasi/i), {
+    fireEvent.change(screen.getByLabelText(/Masukkan keterangan tambahan/i), {
       target: { value: 'Kirim WA dulu, call ulang 1 jam lagi' },
     });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Tidak perlu tindak lanjut NS/i }));
     fireEvent.click(screen.getByRole('button', { name: /Simpan Form Konfirmasi/i }));
 
     await waitFor(() => {
-      expect(submitSpy).toHaveBeenCalledWith('cxt_1', {
-        serviceType: 'new_activation',
-        callOutcome: 'sibuk',
-        conformityStatus: 'belum_terkonfirmasi',
-        callStatus: 'disconnected',
-        discrepancyReason: null,
-        agentNotes: 'Kirim WA dulu, call ulang 1 jam lagi',
-        callbackAt: null,
-      });
+      expect(submitSpy).toHaveBeenCalledWith(
+        'cxt_1',
+        expect.objectContaining({
+          serviceType: 'new_activation',
+          callOutcome: 'sibuk',
+          conformityStatus: 'belum_terkonfirmasi',
+          callStatus: 'disconnected',
+          discrepancyReason: null,
+          agentNotes: 'Kirim WA dulu, call ulang 1 jam lagi • NS: Tidak perlu tindak lanjut NS',
+          callbackAt: null,
+          formAnswers: expect.objectContaining({
+            formVersion: 'aktivasi_v1',
+            sbu: 'Jawa Tengah',
+            berhasilTerhubung: 'Tidak',
+            statusKelengkapan: 'Tidak lengkap',
+          }),
+        }),
+      );
     });
 
     // Recap tab "Tidak Terhubung" exists on Bucket Saya, renders count pill & queries callStatus=disconnected
@@ -321,32 +334,61 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Reset$/i }));
     expect(screen.queryByRole('button', { name: /^Reset$/i })).not.toBeInTheDocument();
 
-    // Test Branch A (Aktivasi): Click "Call Terhubung" -> opens dedicated Form Call Terhubung — Aktivasi
+    // Test Branch A (Aktivasi): Click "Call Terhubung" -> opens dedicated Form Call Terhubung — Aktivasi GForm wizard
     fireEvent.click(screen.getAllByRole('button', { name: /^Call Terhubung$/i })[0]);
 
     await waitFor(() => {
       expect(screen.getByRole('dialog')).toBeInTheDocument();
       expect(screen.getByText(/Form Call Terhubung — Aktivasi/i)).toBeInTheDocument();
+      expect(screen.getByText(/Bagian 3: Greeting/i)).toBeInTheDocument();
       expect(screen.queryByLabelText(/Kategori Layanan/i)).not.toBeInTheDocument();
     });
 
-    fireEvent.change(screen.getByLabelText(/Catatan Konfirmasi Aktivasi/i), {
-      target: { value: 'Internet aktif normal' },
+    fireEvent.change(screen.getByLabelText(/^SBU \*/i), {
+      target: { value: 'Jawa Tengah' },
     });
+    fireEvent.click(screen.getByRole('radio', { name: /^Benar$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    fireEvent.click(screen.getByRole('radio', { name: /^Bersedia$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    fireEvent.click(screen.getByRole('radio', { name: /^Tidak bisa$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 17: Status Survei/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('radio', { name: /^Tidak lengkap$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    fireEvent.change(screen.getByLabelText(/Masukkan keterangan tambahan/i), {
+      target: { value: 'Layanan aktivasi belum aktif' },
+    });
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: /Perlu tindak lanjut NS \(Outbound call\)/i }),
+    );
     fireEvent.click(screen.getByRole('button', { name: /Simpan Form Konfirmasi/i }));
 
     await waitFor(() => {
-      expect(submitSpy).toHaveBeenCalledWith('cxt_1', {
-        serviceType: 'new_activation',
-        callOutcome: 'tersambung',
-        conformityStatus: 'sesuai',
-        callStatus: 'completed',
-        discrepancyReason: null,
-        agentNotes: 'Internet aktif normal',
-        callbackAt: null,
-      });
+      expect(submitSpy).toHaveBeenCalledWith(
+        'cxt_1',
+        expect.objectContaining({
+          serviceType: 'new_activation',
+          callOutcome: 'tersambung',
+          conformityStatus: 'tidak_sesuai',
+          callStatus: 'completed',
+          callbackAt: null,
+          formAnswers: expect.objectContaining({
+            formVersion: 'aktivasi_v1',
+            idPermohonan: 'TKT-100',
+            sbu: 'Jawa Tengah',
+            layananBisaDigunakan: 'Tidak bisa',
+          }),
+        }),
+      );
     });
-  });
+  }, 15000);
 
   it('displays shared team results and export controls in Hasil Pengisian', async () => {
     vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [sampleBatch] });
@@ -1556,4 +1598,238 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       );
     });
   });
+
+  it('walks through the full Aktivasi GForm branching flow and renders Aktivasi survey details in Hasil Pengisian', async () => {
+    const installCols = [
+      { key: 'col_0', label: 'Sumber Data', rawLabel: 'Sumber Data', index: 0, isUnnamed: false },
+      { key: 'col_1', label: 'idpermohonan', rawLabel: 'idpermohonan', index: 1, isUnnamed: false },
+      { key: 'col_2', label: 'idpelanggan', rawLabel: 'idpelanggan', index: 2, isUnnamed: false },
+      { key: 'col_3', label: 'namapelanggan', rawLabel: 'namapelanggan', index: 3, isUnnamed: false },
+      { key: 'col_4', label: 'teleponhp', rawLabel: 'teleponhp', index: 4, isUnnamed: false },
+      { key: 'col_5', label: 'tipemutasi', rawLabel: 'tipemutasi', index: 5, isUnnamed: false },
+      { key: 'col_6', label: 'namasbu', rawLabel: 'namasbu', index: 6, isUnnamed: false },
+    ];
+    const installBatch: CxBatchRecord = {
+      ...sampleBatch,
+      id: 'cxb_install',
+      batchName: 'Batch Aktivasi',
+      columns: installCols,
+    };
+    const installTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_aktivasi_flow',
+      batchId: 'cxb_install',
+      batchName: 'Batch Aktivasi',
+      ticketNo: 'B260911',
+      customerName: 'SITI AMINAH',
+      customerPhone: '08139998887',
+      sourceCategory: 'AKTIVASI',
+      assignedToName: 'Rina CX',
+      cells: {
+        col_0: 'Installation List',
+        col_1: 'B260911',
+        col_2: '31120099887',
+        col_3: 'SITI AMINAH',
+        col_4: '08139998887',
+        col_5: 'AKTIVASI',
+        col_6: 'JAWA BAGIAN TENGAH',
+      },
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [installBatch] });
+    vi.spyOn(apiClient, 'cxGetAgents').mockResolvedValue({ agents: [] });
+    vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [installTicket],
+      totalItems: 1,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+    });
+    const submitSpy = vi.spyOn(apiClient, 'cxSubmitTicketForm').mockResolvedValue({
+      ticket: {
+        ...installTicket,
+        callStatus: 'completed',
+        serviceType: 'new_activation',
+        callOutcome: 'tersambung',
+        conformityStatus: 'sesuai',
+        formSubmittedAt: now,
+      },
+    });
+
+    const bucketRender = renderAgentAt('/bucket', readyAgentUser);
+
+    await waitFor(() => {
+      expect(screen.getAllByText('B260911').length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: /^Call Terhubung$/i })[0]);
+
+    // Auto-maps SBU Jawa Tengah & fills Data Responden Aktivasi cleanly
+    await waitFor(() => {
+      expect(screen.getByText(/Form Call Terhubung — Aktivasi/i)).toBeInTheDocument();
+      expect(screen.getByText(/Bagian 3: Greeting/i)).toBeInTheDocument();
+      expect(screen.getByText('Jawa Tengah')).toBeInTheDocument();
+    });
+
+    // sec_3 Greeting -> Benar
+    fireEvent.click(screen.getByRole('radio', { name: /^Benar$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    // sec_7 Kesediaan -> Bersedia
+    fireEvent.click(screen.getByRole('radio', { name: /^Bersedia$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    // sec_10 Kondisi Layanan -> Bisa -> Pertanyaan Pendaftaran & Aktivasi (sec_12)
+    fireEvent.click(screen.getByRole('radio', { name: /^Bisa$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 12: Pertanyaan Pendaftaran dan Aktivasi/i)).toBeInTheDocument();
+    });
+
+    // Validation requires all 11 questions in sec_12
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+
+    const answerGroup = (pattern: RegExp, btnLabel: RegExp) => {
+      const grp = screen.getByRole('group', { name: pattern });
+      fireEvent.click(within(grp).getByRole('radio', { name: btnLabel }));
+    };
+    answerGroup(/mudah dalam mendaftar/i, /^Ya$/i);
+    answerGroup(/Media apa yang digunakan/i, /^PLN Mobile$/i);
+    answerGroup(/cepat melakukan survei ke lokasi dan instalasi/i, /^Ya$/i);
+    answerGroup(/tambahan biaya \/ tip/i, /^Tidak$/i);
+    answerGroup(/penjelasan terkait ketentuan berlangganan/i, /^Ya$/i);
+    answerGroup(/Berapa lama realisasi pemasangan/i, /^1 - 3 hari$/i);
+    answerGroup(/pemasangan perangkat dengan rapi/i, /^Ya$/i);
+    answerGroup(/ramah dan sopan/i, /^Ya$/i);
+    answerGroup(/seragam dan atribut perlindungan diri/i, /^Ya$/i);
+    answerGroup(/kecepatan internet.*sesuai/i, /^Ya$/i);
+    answerGroup(/pernah menghubungi Contact Center/i, /^Tidak$/i);
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    // sec_13 Download MyICON+ -> Sudah -> Penggunaan MyICON+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 13: Download MyICON\+/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('radio', { name: /^Sudah$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    // sec_14 Penggunaan MyICON+ -> Sudah -> Hubungkan Akun MyICON+
+    fireEvent.click(screen.getByRole('radio', { name: /^Sudah$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    // sec_14c Hubungkan Akun MyICON+ -> Sudah -> Informasi akun belum terhubung
+    fireEvent.click(screen.getByRole('radio', { name: /^Sudah$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    // sec_14d Informasi akun -> Ya -> Informasi ditindaklanjuti NS
+    fireEvent.click(screen.getByRole('radio', { name: /^Ya$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 14e: Informasi Akan Ditindaklanjuti NS/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    // sec_15 CSAT & NPS
+    fireEvent.click(screen.getByRole('button', { name: /^CSAT 4$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^NPS 10$/i }));
+    fireEvent.change(
+      screen.getByLabelText(/Silakan memberikan saran untuk meningkatkan layanan ICONNET/i),
+      { target: { value: 'Instalasi cepat dan teknisi rapi' } },
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    // sec_16 Status Hubungkan Akun MyICON+
+    fireEvent.click(
+      screen.getByRole('radio', {
+        name: /Tidak dipandu \/ Hanya edukasi cara pemakaian MyICON\+/i,
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    // sec_17 STATUS
+    fireEvent.click(screen.getByRole('radio', { name: /^Lengkap$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    // sec_18 KETERANGAN & Submit
+    fireEvent.change(screen.getByLabelText(/Masukkan keterangan tambahan/i), {
+      target: { value: 'Aktivasi berjalan sesuai harapan' },
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Tidak perlu tindak lanjut NS/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Simpan Form Konfirmasi/i }));
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith(
+        'cxt_aktivasi_flow',
+        expect.objectContaining({
+          serviceType: 'new_activation',
+          callOutcome: 'tersambung',
+          conformityStatus: 'sesuai',
+          callStatus: 'completed',
+          discrepancyReason: null,
+          formAnswers: expect.objectContaining({
+            formVersion: 'aktivasi_v1',
+            idPermohonan: 'B260911',
+            idPelanggan: '31120099887',
+            sbu: 'Jawa Tengah',
+            layananBisaDigunakan: 'Bisa',
+            mudahMendaftar: 'Ya',
+            mediaPendaftaran: 'PLN Mobile',
+            realisasiPemasangan: '1 - 3 hari',
+            kecepatanSesuaiPaket: 'Ya',
+            hubungkanAkunMyIcon: 'Sudah',
+            namaAkunSesuaiDidaftarkan: 'Ya',
+            csatScore: 4,
+            npsScore: 10,
+            statusHubungkanAkun: 'Tidak dipandu / Hanya edukasi cara pemakaian MyICON+',
+            statusKelengkapan: 'Lengkap',
+          }),
+        }),
+      );
+    });
+
+    bucketRender.unmount();
+
+    // Verify Hasil Pengisian & Detail Tiket accurately display Aktivasi survey fields
+    const submittedPayload = submitSpy.mock.calls[0]?.[1];
+    vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [
+        {
+          ...installTicket,
+          assignedToUserId: 'usr_agent_2',
+          assignedToName: 'Doni CX',
+          callStatus: 'completed',
+          serviceType: 'new_activation',
+          callOutcome: 'tersambung',
+          conformityStatus: 'sesuai',
+          formAnswers: submittedPayload?.formAnswers ?? null,
+          formSubmittedAt: now,
+        },
+      ],
+      totalItems: 1,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+    });
+
+    renderAgentAt('/results', readyAgentUser);
+
+    await waitFor(() => {
+      expect(screen.getByText('B260911')).toBeInTheDocument();
+      expect(screen.getByText(/Bisa • 1 - 3 hari/i)).toBeInTheDocument();
+      expect(screen.getByText(/CSAT 4 • NPS 10/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Detail$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(screen.getByText('Media Pendaftaran')).toBeInTheDocument();
+      expect(screen.getByText('PLN Mobile')).toBeInTheDocument();
+      expect(screen.getByText('Realisasi Pemasangan')).toBeInTheDocument();
+      expect(screen.getByText('1 - 3 hari')).toBeInTheDocument();
+      expect(screen.getByText('Kecepatan Sesuai Paket')).toBeInTheDocument();
+    });
+  }, 15000);
 });

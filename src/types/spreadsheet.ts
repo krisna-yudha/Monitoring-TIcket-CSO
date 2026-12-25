@@ -225,16 +225,19 @@ export type CxCallOutcome =
 export type CxConformityStatus = 'sesuai' | 'tidak_sesuai' | 'belum_terkonfirmasi';
 
 export interface CxGangguanFormAnswers {
-  formVersion?: 'gangguan_v1';
+  formVersion?: 'gangguan_v1' | 'aktivasi_v1';
   namaOnlineCso?: string;
   namaPelanggan?: string;
   noTelepon?: string;
   idPelanggan?: string;
   idTiket?: string;
+  idPermohonan?: string;
   sbu?: string;
   berhasilTerhubung?: 'Ya' | 'Tidak';
   greetingStatus?: 'Benar' | 'Salah';
   kondisiInternet?: 'Normal' | 'Normal tapi kendala' | 'Belum normal';
+  layananBisaDigunakan?: 'Bisa' | 'Bisa namun kendala' | 'Tidak bisa';
+  lanjutSurveiKendala?: 'Lanjut survei' | 'Tidak';
   namaResponderLain?: string;
   mengetahuiProses?: 'Ya, mengetahui' | 'Tidak mengetahui';
   bersediaKontakLain?: 'Ya' | 'Tidak';
@@ -251,6 +254,19 @@ export interface CxGangguanFormAnswers {
   petugasRamahSopan?: 'Ya' | 'Tidak' | 'Tidak terjawab';
   petugasSelesaikanKendala?: 'Ya' | 'Tidak' | 'Tidak terjawab';
   petugasMintaBiayaTip?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  mudahMendaftar?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  mediaPendaftaran?:
+    | 'PLN Mobile'
+    | 'Sales ICONNET'
+    | 'Contact Center'
+    | 'MyICON+'
+    | 'Tidak Terjawab';
+  petugasCepatSurveiInstalasi?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  penjelasanKetentuanBerlangganan?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  realisasiPemasangan?: '1 - 3 hari' | '4 - 6 hari' | '7 - 9 hari' | '>= 10 hari';
+  pemasanganPerangkatRapi?: 'Ya' | 'Tidak' | 'Tidak terjawab';
+  kecepatanSesuaiPaket?: 'Ya' | 'Tidak' | 'Tidak mengetahui' | 'Tidak terjawab';
+  pernahHubungiCc?: 'Ya' | 'Tidak' | 'Tidak terjawab';
   pilihanKontak?: 'Contact Center' | 'Sales ICONNET' | 'Petugas Gangguan';
   kanalCc?:
     | 'Telepon'
@@ -264,6 +280,8 @@ export interface CxGangguanFormAnswers {
   ccCepatRespon?: 'Ya' | 'Tidak' | 'Tidak terjawab';
   ccMemberiSolusi?: 'Ya' | 'Tidak' | 'Tidak terjawab';
   icrmSudahHubungkanMyIcon?: 'Sudah' | 'Belum';
+  hubungkanAkunMyIcon?: 'Sudah' | 'Belum' | 'Tidak tahu' | 'Tidak terjawab';
+  namaAkunSesuaiDidaftarkan?: 'Ya' | 'Tidak' | 'Tidak terjawab';
   puasMyIcon?: 'Ya' | 'Tidak' | 'Tidak terjawab';
   fiturBermanfaatMyIcon?: string;
   kendalaMyIcon?: 'Ya' | 'Tidak' | 'Tidak terjawab';

@@ -13,6 +13,7 @@ import {
   isMaskedPhoneValue,
 } from '../../utils/cxLabels';
 import { formatDateTime } from '../../utils/formatters';
+import { extractAktivasiSummaryItems } from '../../utils/cxAktivasiForm';
 import { extractGangguanSummaryItems } from '../../utils/cxGangguanForm';
 
 interface CxTicketDetailModalProps {
@@ -229,7 +230,11 @@ export function CxTicketDetailModal({
               ) : null}
               {ticket.formAnswers ? (
                 <div className="mt-2 grid grid-cols-2 gap-2 border-t border-border pt-2 text-xs">
-                  {extractGangguanSummaryItems(ticket.formAnswers).map((item) => (
+                  {(ticket.serviceType === 'new_activation' ||
+                  ticket.formAnswers.formVersion === 'aktivasi_v1'
+                    ? extractAktivasiSummaryItems(ticket.formAnswers)
+                    : extractGangguanSummaryItems(ticket.formAnswers)
+                  ).map((item) => (
                     <div
                       key={item.label}
                       className={

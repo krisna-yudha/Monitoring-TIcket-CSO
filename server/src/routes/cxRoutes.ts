@@ -865,25 +865,31 @@ export function createCxRoutes(
       });
 
       const stamp = new Date().toISOString().slice(0, 10);
+      const categorySuffix =
+        serviceType === 'keluhan'
+          ? '-gangguan'
+          : serviceType === 'new_activation'
+            ? '-aktivasi'
+            : '';
       if (format === 'csv') {
-        const csv = buildCxResultsCsv(tickets, columns);
+        const csv = buildCxResultsCsv(tickets, columns, { serviceType });
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="hasil-cx-${stamp}.csv"`,
+          `attachment; filename="hasil-cx${categorySuffix}-${stamp}.csv"`,
         );
         res.send(csv);
         return;
       }
 
-      const xlsxBuf = await buildCxResultsWorkbook(tickets, columns);
+      const xlsxBuf = await buildCxResultsWorkbook(tickets, columns, { serviceType });
       res.setHeader(
         'Content-Type',
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       );
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="hasil-cx-${stamp}.xlsx"`,
+        `attachment; filename="hasil-cx${categorySuffix}-${stamp}.xlsx"`,
       );
       res.send(xlsxBuf);
     } catch (err) {
