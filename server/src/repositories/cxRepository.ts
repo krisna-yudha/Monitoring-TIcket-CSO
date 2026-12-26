@@ -18,6 +18,7 @@ import type {
   CxEliminationConfig,
   CxEliminationPreset,
   CxGangguanFormAnswers,
+  CxReassignMode,
   CxServiceType,
   CxTicketRecord,
   SpreadsheetColumn,
@@ -311,6 +312,17 @@ export function buildCxShiftSessions(
   return sessions;
 }
 
+/** Unbiased in-place Fisher-Yates shuffle backed by crypto.randomInt. */
+function shuffleCryptoInPlace<T>(items: T[]): T[] {
+  for (let i = items.length - 1; i > 0; i -= 1) {
+    const j = crypto.randomInt(0, i + 1);
+    const tmp = items[i]!;
+    items[i] = items[j]!;
+    items[j] = tmp;
+  }
+  return items;
+}
+
 const DEFAULT_ELIMINATION_CONFIG: CxEliminationConfig = {
   dedupeByKeys: [],
   requiredNonEmptyKeys: [],
@@ -527,26 +539,33 @@ export class CxRepository {
           const [deleteRes] = await dbConn.query(
             `DELETE FROM cx_tickets
              WHERE batch_id = ?
-               AND (is_eliminated = 1 OR distribution_status <> 'assigned')`,
-            [batchRow.id],
+               AND (is_eliminated = 1 OR (distribution_status <> 'assigned' AND updated_at < ?))`,
+            [batchRow.id, cutoffIso],
           );
           purgedTicketsCount += Number(
             (deleteRes as { affectedRows?: number }).affectedRows ?? 0,
           );
 
           const [remainingRows] = await dbConn.query<
-            Array<RowDataPacket & { assigned_cnt: number | string }>
+            Array<
+              RowDataPacket & {
+                surviving_cnt: number | string;
+                assigned_cnt: number | string;
+              }
+            >
           >(
-            `SELECT COUNT(*) AS assigned_cnt
+            `SELECT
+               COUNT(*) AS surviving_cnt,
+               COALESCE(SUM(CASE WHEN distribution_status = 'assigned' THEN 1 ELSE 0 END), 0) AS assigned_cnt
              FROM cx_tickets
              WHERE batch_id = ?
-               AND is_eliminated = 0
-               AND distribution_status = 'assigned'`,
+               AND is_eliminated = 0`,
             [batchRow.id],
           );
+          const survivingCnt = Number(remainingRows[0]?.surviving_cnt ?? 0);
           const assignedCnt = Number(remainingRows[0]?.assigned_cnt ?? 0);
 
-          if (assignedCnt === 0) {
+          if (survivingCnt === 0) {
             await dbConn.query('DELETE FROM cx_batches WHERE id = ?', [batchRow.id]);
             deletedBatchesCount += 1;
           } else {
@@ -558,7 +577,7 @@ export class CxRepository {
                    distributed_count = ?,
                    updated_at = ?
                WHERE id = ?`,
-              [assignedCnt, assignedCnt, assignedCnt, nowIso, batchRow.id],
+              [survivingCnt, survivingCnt, assignedCnt, nowIso, batchRow.id],
             );
           }
 
@@ -1074,10 +1093,14 @@ export class CxRepository {
         );
       }
 
+      const randomizedTickets = shuffleCryptoInPlace([...ticketRows]);
+      const dispatchAgents =
+        input.mode === 'round_robin' ? shuffleCryptoInPlace([...targetAgents]) : targetAgents;
+
       const assignments = new Map<string, string[]>();
       const quotaLeft = new Map<string, number>();
 
-      for (const agent of targetAgents) {
+      for (const agent of dispatchAgents) {
         assignments.set(agent.id, []);
         if (input.mode === 'global_quota') {
           const cap = Math.max(0, Math.floor(Number(input.globalQuota ?? 0)));
@@ -1091,16 +1114,16 @@ export class CxRepository {
       }
 
       let cursor = 0;
-      for (const ticket of ticketRows) {
+      for (const ticket of randomizedTickets) {
         let assigned = false;
-        for (let attempt = 0; attempt < targetAgents.length; attempt += 1) {
-          const idx = (cursor + attempt) % targetAgents.length;
-          const agent = targetAgents[idx]!;
+        for (let attempt = 0; attempt < dispatchAgents.length; attempt += 1) {
+          const idx = (cursor + attempt) % dispatchAgents.length;
+          const agent = dispatchAgents[idx]!;
           const rem = quotaLeft.get(agent.id) ?? 0;
           if (rem > 0) {
             assignments.get(agent.id)!.push(ticket.id);
             quotaLeft.set(agent.id, rem - 1);
-            cursor = (idx + 1) % targetAgents.length;
+            cursor = (idx + 1) % dispatchAgents.length;
             assigned = true;
             assignedCount += 1;
             break;
@@ -1176,25 +1199,20 @@ export class CxRepository {
 
   async reassignTicket(
     ticketId: string,
-    toAgentId: string,
+    input: string | { mode?: CxReassignMode; toAgentId?: string },
     actorUserId: string,
   ): Promise<CxTicketRecord> {
     const now = new Date().toISOString();
+    const opts =
+      typeof input === 'string'
+        ? { mode: 'manual' as CxReassignMode, toAgentId: input }
+        : input;
+    const mode: CxReassignMode =
+      opts.mode === 'random_on_duty' || opts.mode === 'unassigned' ? opts.mode : 'manual';
+
     const dbConn = await this.pool.getConnection();
     try {
       await dbConn.beginTransaction();
-
-      const [agentRows] = await dbConn.query<Array<RowDataPacket & { id: string }>>(
-        "SELECT id FROM users WHERE id = ? AND role = 'agent' AND is_active = 1 LIMIT 1",
-        [toAgentId],
-      );
-      if (!agentRows[0]) {
-        throw new CxRepositoryError(
-          404,
-          'AGENT_NOT_FOUND',
-          'Agent CX tujuan tidak ditemukan atau tidak aktif.',
-        );
-      }
 
       const [ticketRows] = await dbConn.query<CxTicketRowDb[]>(
         'SELECT * FROM cx_tickets WHERE id = ? LIMIT 1 FOR UPDATE',
@@ -1212,16 +1230,68 @@ export class CxRepository {
         );
       }
 
-      await dbConn.query(
-        `UPDATE cx_tickets
-         SET distribution_status = 'assigned',
-             assigned_to_user_id = ?,
-             assigned_by_user_id = ?,
-             assigned_at = ?,
-             updated_at = ?
-         WHERE id = ?`,
-        [toAgentId, actorUserId, now, now, ticketId],
-      );
+      if (mode === 'unassigned') {
+        await dbConn.query(
+          `UPDATE cx_tickets
+           SET distribution_status = 'unassigned',
+               assigned_to_user_id = NULL,
+               assigned_by_user_id = NULL,
+               assigned_at = NULL,
+               updated_at = ?
+           WHERE id = ?`,
+          [now, ticketId],
+        );
+      } else {
+        let resolvedAgentId = '';
+        if (mode === 'random_on_duty') {
+          const [dutyAgents] = await dbConn.query<Array<RowDataPacket & { id: string }>>(
+            "SELECT id FROM users WHERE role = 'agent' AND is_active = 1 AND is_on_duty = 1 ORDER BY name ASC",
+          );
+          if (dutyAgents.length === 0) {
+            throw new CxRepositoryError(
+              400,
+              'NO_ON_DUTY_AGENTS',
+              'Belum ada Agent CX yang berstatus Ready / On-Duty untuk menerima tiket acak.',
+            );
+          }
+          const candidates = ticket.assigned_to_user_id
+            ? dutyAgents.filter((a) => a.id !== ticket.assigned_to_user_id)
+            : dutyAgents;
+          if (candidates.length === 0) {
+            throw new CxRepositoryError(
+              400,
+              'NO_OTHER_ON_DUTY_AGENTS',
+              'Tidak ada Agent CX lain yang berstatus Ready / On-Duty selain agent saat ini.',
+            );
+          }
+          resolvedAgentId = candidates[crypto.randomInt(candidates.length)]!.id;
+        } else {
+          const requestedAgentId = (opts.toAgentId ?? '').trim();
+          const [agentRows] = await dbConn.query<Array<RowDataPacket & { id: string }>>(
+            "SELECT id FROM users WHERE id = ? AND role = 'agent' AND is_active = 1 LIMIT 1",
+            [requestedAgentId],
+          );
+          if (!agentRows[0]) {
+            throw new CxRepositoryError(
+              404,
+              'AGENT_NOT_FOUND',
+              'Agent CX tujuan tidak ditemukan atau tidak aktif.',
+            );
+          }
+          resolvedAgentId = requestedAgentId;
+        }
+
+        await dbConn.query(
+          `UPDATE cx_tickets
+           SET distribution_status = 'assigned',
+               assigned_to_user_id = ?,
+               assigned_by_user_id = ?,
+               assigned_at = ?,
+               updated_at = ?
+           WHERE id = ?`,
+          [resolvedAgentId, actorUserId, now, now, ticketId],
+        );
+      }
 
       await dbConn.query(
         `UPDATE cx_batches b

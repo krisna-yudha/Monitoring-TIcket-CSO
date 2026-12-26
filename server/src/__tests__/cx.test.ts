@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import ExcelJS from 'exceljs';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
@@ -370,18 +371,68 @@ function createCxTestEnv() {
         })),
       };
     },
-    async reassignTicket(ticketId: string, toAgentId: string, actorUserId: string) {
+    async reassignTicket(
+      ticketId: string,
+      input: string | { mode?: 'manual' | 'random_on_duty' | 'unassigned'; toAgentId?: string },
+      actorUserId: string,
+    ) {
       const ticket = tickets.get(ticketId);
       if (!ticket) throw new CxRepositoryError(404, 'TICKET_NOT_FOUND', 'Tiket tidak ditemukan.');
-      const target = Array.from(users.values())
-        .map((i) => i.user)
-        .find((u) => u.id === toAgentId && u.role === 'agent' && u.isActive);
-      if (!target) throw new CxRepositoryError(404, 'AGENT_NOT_FOUND', 'Agent tujuan tidak valid.');
-      ticket.distributionStatus = 'assigned';
-      ticket.assignedToUserId = target.id;
-      ticket.assignedToName = target.name;
-      ticket.assignedByUserId = actorUserId;
-      ticket.assignedAt = now;
+      const opts =
+        typeof input === 'string'
+          ? { mode: 'manual' as const, toAgentId: input }
+          : input;
+      const mode =
+        opts.mode === 'random_on_duty' || opts.mode === 'unassigned' ? opts.mode : 'manual';
+
+      if (mode === 'unassigned') {
+        ticket.distributionStatus = 'unassigned';
+        ticket.assignedToUserId = null;
+        ticket.assignedToName = null;
+        ticket.assignedByUserId = null;
+        ticket.assignedAt = null;
+      } else {
+        const allUsers = Array.from(users.values()).map((i) => i.user);
+        let target: (typeof allUsers)[number] | undefined;
+        if (mode === 'random_on_duty') {
+          const dutyAgents = allUsers.filter((u) => u.role === 'agent' && u.isActive && u.isOnDuty);
+          if (dutyAgents.length === 0) {
+            throw new CxRepositoryError(
+              400,
+              'NO_ON_DUTY_AGENTS',
+              'Belum ada Agent CX yang berstatus Ready / On-Duty untuk menerima tiket acak.',
+            );
+          }
+          const candidates = ticket.assignedToUserId
+            ? dutyAgents.filter((u) => u.id !== ticket.assignedToUserId)
+            : dutyAgents;
+          if (candidates.length === 0) {
+            throw new CxRepositoryError(
+              400,
+              'NO_OTHER_ON_DUTY_AGENTS',
+              'Tidak ada Agent CX lain yang berstatus Ready / On-Duty selain agent saat ini.',
+            );
+          }
+          target = candidates[crypto.randomInt(candidates.length)];
+        } else {
+          target = Array.from(users.values())
+            .map((i) => i.user)
+            .find((u) => u.id === opts.toAgentId && u.role === 'agent' && u.isActive);
+          if (!target) throw new CxRepositoryError(404, 'AGENT_NOT_FOUND', 'Agent tujuan tidak valid.');
+        }
+        ticket.distributionStatus = 'assigned';
+        ticket.assignedToUserId = target!.id;
+        ticket.assignedToName = target!.name;
+        ticket.assignedByUserId = actorUserId;
+        ticket.assignedAt = now;
+      }
+
+      const batch = batches.get(ticket.batchId);
+      if (batch) {
+        batch.distributedCount = Array.from(tickets.values()).filter(
+          (t) => t.batchId === batch.id && !t.isEliminated && t.distributionStatus === 'assigned',
+        ).length;
+      }
       return ticket;
     },
     async queryTickets(filters: {
@@ -1211,6 +1262,31 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     expect(reassignRes.status).toBe(200);
     expect(reassignRes.body.ticket.assignedToUserId).toBe('usr_agent_2');
 
+    // Reassign with mode='random_on_duty' picks another On-Duty agent (usr_agent_1)
+    const randomReassignRes = await request(app)
+      .patch(`/api/cx/tickets/${ticketId1}/reassign`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ mode: 'random_on_duty' });
+    expect(randomReassignRes.status).toBe(200);
+    expect(randomReassignRes.body.ticket.assignedToUserId).toBe('usr_agent_1');
+
+    // Reassign with mode='unassigned' moves ticket back to Queue (Pool), then random_on_duty picks an On-Duty agent
+    const queueRes = await request(app)
+      .patch(`/api/cx/tickets/${ticketId1}/reassign`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ mode: 'unassigned' });
+    expect(queueRes.status).toBe(200);
+    expect(queueRes.body.ticket.distributionStatus).toBe('unassigned');
+    expect(queueRes.body.ticket.assignedToUserId).toBeNull();
+
+    const requeueAssignRes = await request(app)
+      .patch(`/api/cx/tickets/${ticketId1}/reassign`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ mode: 'random_on_duty' });
+    expect(requeueAssignRes.status).toBe(200);
+    expect(requeueAssignRes.body.ticket.distributionStatus).toBe('assigned');
+    expect(['usr_agent_1', 'usr_agent_2']).toContain(requeueAssignRes.body.ticket.assignedToUserId);
+
     // Export CSV & XLSX includes GForm spreadsheet headers first & submitted answers
     const csvExport = await request(app)
       .get('/api/cx/results/export?format=csv')
@@ -1363,6 +1439,7 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
       batch_id: string;
       is_eliminated: number;
       distribution_status: 'unassigned' | 'assigned';
+      updated_at: string;
     }
 
     const dbBatches: MockBatchRow[] = [
@@ -1370,8 +1447,8 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
         // Uploaded yesterday 24 Des 12:25 WIB
         id: 'batch_yesterday_mixed',
         created_at: new Date('2026-12-24T12:25:14+07:00').toISOString(),
-        total_rows: 4,
-        eligible_count: 3,
+        total_rows: 5,
+        eligible_count: 4,
         eliminated_count: 1,
         distributed_count: 2,
         updated_at: '2026-12-24T05:25:14.000Z',
@@ -1399,15 +1476,16 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     ];
 
     let dbTickets: MockTicketRow[] = [
-      { id: 't_ym_elim', batch_id: 'batch_yesterday_mixed', is_eliminated: 1, distribution_status: 'unassigned' },
-      { id: 't_ym_pool', batch_id: 'batch_yesterday_mixed', is_eliminated: 0, distribution_status: 'unassigned' },
-      { id: 't_ym_dist_1', batch_id: 'batch_yesterday_mixed', is_eliminated: 0, distribution_status: 'assigned' },
-      { id: 't_ym_dist_2', batch_id: 'batch_yesterday_mixed', is_eliminated: 0, distribution_status: 'assigned' },
-      { id: 't_ye_elim', batch_id: 'batch_yesterday_empty', is_eliminated: 1, distribution_status: 'unassigned' },
-      { id: 't_ye_pool', batch_id: 'batch_yesterday_empty', is_eliminated: 0, distribution_status: 'unassigned' },
-      { id: 't_td_elim', batch_id: 'batch_today', is_eliminated: 1, distribution_status: 'unassigned' },
-      { id: 't_td_pool', batch_id: 'batch_today', is_eliminated: 0, distribution_status: 'unassigned' },
-      { id: 't_td_dist', batch_id: 'batch_today', is_eliminated: 0, distribution_status: 'assigned' },
+      { id: 't_ym_elim', batch_id: 'batch_yesterday_mixed', is_eliminated: 1, distribution_status: 'unassigned', updated_at: '2026-12-24T05:25:14.000Z' },
+      { id: 't_ym_pool', batch_id: 'batch_yesterday_mixed', is_eliminated: 0, distribution_status: 'unassigned', updated_at: '2026-12-24T05:25:14.000Z' },
+      { id: 't_ym_requeued_today', batch_id: 'batch_yesterday_mixed', is_eliminated: 0, distribution_status: 'unassigned', updated_at: '2026-12-24T17:30:00.000Z' },
+      { id: 't_ym_dist_1', batch_id: 'batch_yesterday_mixed', is_eliminated: 0, distribution_status: 'assigned', updated_at: '2026-12-24T05:25:14.000Z' },
+      { id: 't_ym_dist_2', batch_id: 'batch_yesterday_mixed', is_eliminated: 0, distribution_status: 'assigned', updated_at: '2026-12-24T05:25:14.000Z' },
+      { id: 't_ye_elim', batch_id: 'batch_yesterday_empty', is_eliminated: 1, distribution_status: 'unassigned', updated_at: '2026-12-24T16:55:00.000Z' },
+      { id: 't_ye_pool', batch_id: 'batch_yesterday_empty', is_eliminated: 0, distribution_status: 'unassigned', updated_at: '2026-12-24T16:55:00.000Z' },
+      { id: 't_td_elim', batch_id: 'batch_today', is_eliminated: 1, distribution_status: 'unassigned', updated_at: '2026-12-24T17:05:00.000Z' },
+      { id: 't_td_pool', batch_id: 'batch_today', is_eliminated: 0, distribution_status: 'unassigned', updated_at: '2026-12-24T17:05:00.000Z' },
+      { id: 't_td_dist', batch_id: 'batch_today', is_eliminated: 0, distribution_status: 'assigned', updated_at: '2026-12-24T17:05:00.000Z' },
     ];
 
     const runQuery = async (sql: string, params: unknown[] = []): Promise<[unknown, unknown[]]> => {
@@ -1432,18 +1510,22 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
       }
       if (normalized.startsWith('DELETE FROM cx_tickets WHERE batch_id = ?')) {
         const batchId = String(params[0]);
+        const cut = String(params[1]);
         const before = dbTickets.length;
         dbTickets = dbTickets.filter(
-          (t) => !(t.batch_id === batchId && (t.is_eliminated === 1 || t.distribution_status !== 'assigned')),
+          (t) =>
+            !(
+              t.batch_id === batchId &&
+              (t.is_eliminated === 1 || (t.distribution_status !== 'assigned' && t.updated_at < cut))
+            ),
         );
         return [{ affectedRows: before - dbTickets.length }, []];
       }
-      if (normalized.startsWith('SELECT COUNT(*) AS assigned_cnt FROM cx_tickets')) {
+      if (normalized.startsWith('SELECT COUNT(*) AS surviving_cnt')) {
         const batchId = String(params[0]);
-        const cnt = dbTickets.filter(
-          (t) => t.batch_id === batchId && t.is_eliminated === 0 && t.distribution_status === 'assigned',
-        ).length;
-        return [[{ assigned_cnt: cnt }], []];
+        const surviving = dbTickets.filter((t) => t.batch_id === batchId && t.is_eliminated === 0);
+        const assignedCnt = surviving.filter((t) => t.distribution_status === 'assigned').length;
+        return [[{ surviving_cnt: surviving.length, assigned_cnt: assignedCnt }], []];
       }
       if (normalized.startsWith('DELETE FROM cx_batches WHERE id = ?')) {
         const batchId = String(params[0]);
@@ -1486,8 +1568,9 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     expect(result.deletedBatchesCount).toBe(1); // empty yesterday batch removed
     expect(result.cleanedBatchIds).toEqual(['batch_yesterday_mixed', 'batch_yesterday_empty']);
 
-    // Distributed tickets from yesterday remain; today's batch remains untouched
+    // Distributed tickets & today's queued tickets from yesterday remain; today's batch remains untouched
     expect(dbTickets.map((t) => t.id)).toEqual([
+      't_ym_requeued_today',
       't_ym_dist_1',
       't_ym_dist_2',
       't_td_elim',
@@ -1496,19 +1579,15 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     ]);
     expect(dbBatches.map((b) => b.id)).toEqual(['batch_yesterday_mixed', 'batch_today']);
     expect(dbBatches[0]).toMatchObject({
-      total_rows: 2,
-      eligible_count: 2,
+      total_rows: 3,
+      eligible_count: 3,
       eliminated_count: 0,
       distributed_count: 2,
     });
 
-    // Running cleanup a second time on the same day is a fast no-op
+    // Running cleanup a second time on the same day keeps yesterday-mixed untouched on tickets
     const secondRun = await repo.cleanupExpiredBatches(nowWib);
-    expect(secondRun).toEqual({
-      cutoffIso: cutoff,
-      purgedTicketsCount: 0,
-      deletedBatchesCount: 0,
-      cleanedBatchIds: [],
-    });
+    expect(secondRun.purgedTicketsCount).toBe(0);
+    expect(secondRun.deletedBatchesCount).toBe(0);
   });
 });

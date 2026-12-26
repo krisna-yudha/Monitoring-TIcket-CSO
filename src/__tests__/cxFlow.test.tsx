@@ -2133,4 +2133,148 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       ).toBeNull();
     });
   }, 15000);
+
+  it('supports Reassign via Acak On-Duty, Ke Queue (Pool), and Manual Agent sorting in Distribution', async () => {
+    const adminUser: AuthUser = {
+      id: 'usr_admin_reassign',
+      name: 'Admin CX',
+      username: 'admin',
+      role: 'admin',
+      subRole: null,
+      isActive: true,
+      isOnDuty: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const assignedTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_reassign_1',
+      ticketNo: 'RPHLYNGQ',
+      customerName: 'DELYANTI SABAM ADELEYDA',
+      assignedToUserId: 'usr_agent_1',
+      assignedToName: 'SMG AGENT 1',
+      distributionStatus: 'assigned',
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [sampleBatch] });
+    vi.spyOn(apiClient, 'cxGetAgents').mockResolvedValue({
+      agents: [
+        {
+          id: 'usr_agent_offline',
+          name: 'SMG AGENT 2',
+          username: 'agent2',
+          subRole: 'Agent Customer Experience',
+          isOnDuty: false,
+          pendingCount: 0,
+          callbackCount: 0,
+          completedCount: 0,
+          disconnectedCount: 0,
+          sesuaiCount: 0,
+          tidakSesuaiCount: 0,
+          totalAssignedCount: 0,
+        },
+        {
+          id: 'usr_agent_1',
+          name: 'SMG AGENT 1',
+          username: 'agent1',
+          subRole: 'Agent Customer Experience',
+          isOnDuty: true,
+          pendingCount: 1,
+          callbackCount: 0,
+          completedCount: 0,
+          disconnectedCount: 0,
+          sesuaiCount: 0,
+          tidakSesuaiCount: 0,
+          totalAssignedCount: 1,
+        },
+        {
+          id: 'usr_agent_3',
+          name: 'SMG AGENT 3',
+          username: 'agent3',
+          subRole: 'Agent Customer Experience',
+          isOnDuty: true,
+          pendingCount: 0,
+          callbackCount: 0,
+          completedCount: 0,
+          disconnectedCount: 0,
+          sesuaiCount: 0,
+          tidakSesuaiCount: 0,
+          totalAssignedCount: 0,
+        },
+      ],
+    });
+    vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [assignedTicket],
+      totalItems: 1,
+      page: 1,
+      pageSize: 15,
+      totalPages: 1,
+    });
+    const reassignSpy = vi
+      .spyOn(apiClient, 'cxReassignTicket')
+      .mockImplementation(async (_ticketId, payload) => {
+        if (typeof payload !== 'string' && payload.mode === 'unassigned') {
+          return {
+            ticket: {
+              ...assignedTicket,
+              distributionStatus: 'unassigned',
+              assignedToUserId: null,
+              assignedToName: null,
+            },
+          };
+        }
+        return {
+          ticket: {
+            ...assignedTicket,
+            distributionStatus: 'assigned',
+            assignedToUserId: 'usr_agent_3',
+            assignedToName: 'SMG AGENT 3',
+          },
+        };
+      });
+
+    renderAgentAt('/agent/distribution', adminUser);
+
+    await waitFor(() => {
+      expect(screen.getByText('RPHLYNGQ')).toBeInTheDocument();
+    });
+
+    // Open Reassign modal: defaults to Acak On-Duty listing eligible On-Duty agents (excluding current SMG AGENT 1 & offline SMG AGENT 2)
+    fireEvent.click(screen.getByRole('button', { name: /^Reassign$/i }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/Diacak otomatis ke salah satu dari/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/SMG AGENT 3 • 0 tiket/i)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/SMG AGENT 2/i)).not.toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Acak ke Agent On-Duty/i }));
+    await waitFor(() => {
+      expect(reassignSpy).toHaveBeenCalledWith('cxt_reassign_1', { mode: 'random_on_duty' });
+    });
+
+    // Re-open & switch to Ke Queue
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Reassign$/i }));
+    const dialog2 = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog2).getByRole('radio', { name: /Ke Queue/i }));
+    expect(within(dialog2).getByText(/Queue \(Pool\)/i)).toBeInTheDocument();
+    fireEvent.click(within(dialog2).getByRole('button', { name: /Masukkan ke Queue/i }));
+    await waitFor(() => {
+      expect(reassignSpy).toHaveBeenCalledWith('cxt_reassign_1', { mode: 'unassigned' });
+    });
+
+    // Re-open & switch to Pilih Agent -> Ready Akun sorted before Belum Ready
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Reassign$/i }));
+    const dialog3 = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog3).getByRole('radio', { name: /Pilih Agent/i }));
+    const optionTexts = within(dialog3)
+      .getAllByRole('option')
+      .map((el) => el.textContent ?? '');
+    expect(optionTexts[0]).toMatch(/Ready Akun/i);
+    expect(optionTexts[optionTexts.length - 1]).toMatch(/Belum Ready/i);
+  });
 });

@@ -16,6 +16,7 @@ import type {
   CxEliminationConfig,
   CxEliminationPreset,
   CxGangguanFormAnswers,
+  CxReassignMode,
   CxServiceType,
   CxTicketRecord,
   DashboardMonitoringConfig,
@@ -547,12 +548,19 @@ export const apiClient = {
       body: JSON.stringify(payload),
     });
   },
-  cxReassignTicket(ticketId: string, toAgentId: string) {
+  cxReassignTicket(
+    ticketId: string,
+    payload: string | { mode: CxReassignMode; toAgentId?: string },
+  ) {
+    const body =
+      typeof payload === 'string'
+        ? { mode: 'manual' as CxReassignMode, toAgentId: payload }
+        : payload;
     return requestJson<{ ticket: CxTicketRecord }>(
       `/api/cx/tickets/${encodeURIComponent(ticketId)}/reassign`,
       {
         method: 'PATCH',
-        body: JSON.stringify({ toAgentId }),
+        body: JSON.stringify(body),
       },
     );
   },

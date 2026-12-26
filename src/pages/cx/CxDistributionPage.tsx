@@ -506,7 +506,7 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
                 {(
                   [
                     { id: 'assigned', label: 'Terbagi' },
-                    { id: 'unassigned', label: 'Pool' },
+                    { id: 'unassigned', label: 'Queue (Pool)' },
                     { id: 'eligible', label: 'Semua Lolos' },
                   ] as const
                 ).map((tab) => (
@@ -598,7 +598,7 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
                           <button
                             type="button"
                             onClick={() => setReassignTarget(t)}
-                            disabled={agents.length === 0}
+                            disabled={agents.length === 0 && t.distributionStatus !== 'assigned'}
                             className="inline-flex h-8 min-w-22 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-border bg-white px-2.5 text-xs font-medium text-text-primary hover:bg-slate-50 disabled:opacity-40"
                           >
                             <ArrowRightLeft className="h-3 w-3 text-primary" aria-hidden="true" />

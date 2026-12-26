@@ -25,6 +25,7 @@ import type {
   CxDistributionMode,
   CxEliminationConfig,
   CxGangguanFormAnswers,
+  CxReassignMode,
   CxServiceType,
 } from '../types/domain.js';
 
@@ -645,9 +646,12 @@ export function createCxRoutes(
         res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
         return;
       }
+      const rawMode = req.body?.mode;
+      const mode: CxReassignMode =
+        rawMode === 'random_on_duty' || rawMode === 'unassigned' ? rawMode : 'manual';
       const toAgentId =
         typeof req.body?.toAgentId === 'string' ? req.body.toAgentId.trim() : '';
-      if (!toAgentId) {
+      if (mode === 'manual' && !toAgentId) {
         res.status(400).json({
           error: { code: 'VALIDATION_ERROR', message: 'Target Agent CX (toAgentId) wajib dipilih.' },
         });
@@ -655,7 +659,7 @@ export function createCxRoutes(
       }
       const ticket = await cxRepo.reassignTicket(
         String(req.params.id ?? ''),
-        toAgentId,
+        { mode, toAgentId: toAgentId || undefined },
         req.user.sub,
       );
       res.json({ ticket });

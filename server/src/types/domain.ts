@@ -186,6 +186,7 @@ export interface CxBatchRecord {
 
 export type CxDistributionStatus = 'unassigned' | 'assigned';
 export type CxDistributionMode = 'round_robin' | 'global_quota' | 'per_agent_quota';
+export type CxReassignMode = 'manual' | 'random_on_duty' | 'unassigned';
 export type CxCallStatus = 'pending' | 'callback' | 'completed' | 'disconnected';
 export type CxServiceType = 'keluhan' | 'new_activation';
 export type CxCallOutcome =
