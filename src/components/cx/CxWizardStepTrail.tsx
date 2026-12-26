@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronRight, RotateCcw, Save } from 'lucide-react';
+import { CheckCircle2, ChevronRight, RotateCcw, Save, Scissors } from 'lucide-react';
 import { formatCxDraftTime } from '../../utils/cxFormDraft';
 
 export interface CxWizardStepTrailItem {
@@ -12,6 +12,7 @@ interface CxWizardStepTrailProps {
   onSelectStep: (stepId: string) => void;
   draftSavedAt?: string | null;
   onResetDraft?: () => void;
+  onCutOff?: () => void;
 }
 
 export function formatWizardStepShortLabel(rawTitle: string): string {
@@ -24,6 +25,7 @@ export function CxWizardStepTrail({
   onSelectStep,
   draftSavedAt,
   onResetDraft,
+  onCutOff,
 }: CxWizardStepTrailProps) {
   if (steps.length === 0) return null;
   const activeIdx = Math.max(
@@ -48,6 +50,17 @@ export function CxWizardStepTrail({
           ) : null}
         </div>
         <div className="flex items-center gap-2">
+          {onCutOff ? (
+            <button
+              type="button"
+              onClick={onCutOff}
+              title="Call / survei terputus di tengah — langsung ke STATUS → KETERANGAN (Callback)"
+              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 transition-colors hover:bg-rose-100"
+            >
+              <Scissors className="h-2.5 w-2.5" aria-hidden="true" />
+              <span>Cut Off</span>
+            </button>
+          ) : null}
           {draftSavedAt && onResetDraft ? (
             <button
               type="button"

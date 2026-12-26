@@ -322,13 +322,27 @@ export function buildGangguanPath(
   const start = getStartGangguanSectionId(branch);
   const path: GangguanSectionId[] = [start];
   const seen = new Set<GangguanSectionId>(path);
+  const cutOffAt =
+    branch === 'connected' ? (answers.cutOffFromSection as GangguanSectionId | undefined) : undefined;
   let cur: GangguanSectionId | null = start;
   while (cur) {
+    if (cutOffAt && cur === cutOffAt && cur !== 'sec_26' && cur !== 'sec_27') {
+      break;
+    }
     const next = getNextGangguanSectionId(cur, answers);
     if (!next || seen.has(next)) break;
     path.push(next);
     seen.add(next);
     cur = next;
+  }
+  if (cutOffAt && !seen.has('sec_26')) {
+    path.push('sec_26');
+    seen.add('sec_26');
+    const afterStatus = getNextGangguanSectionId('sec_26', answers);
+    if (afterStatus && !seen.has(afterStatus)) {
+      path.push(afterStatus);
+      seen.add(afterStatus);
+    }
   }
   return path;
 }
@@ -499,6 +513,9 @@ export function sanitizeGangguanAnswersForSubmit(
       }
     }
   }
+  if (branch === 'connected' && answers.cutOffFromSection) {
+    out.cutOffFromSection = answers.cutOffFromSection;
+  }
   return out;
 }
 
@@ -507,6 +524,7 @@ export function deriveDefaultBucketStatusFromGangguan(
   answers: CxGangguanFormAnswers,
 ): CxCallStatus {
   if (branch === 'disconnected') return 'disconnected';
+  if (answers.cutOffFromSection) return 'callback';
   if (answers.bersediaDihubungiLain === 'Ya' || answers.bersediaKontakLain === 'Ya') {
     return 'callback';
   }
@@ -625,6 +643,7 @@ export function extractGangguanSummaryItems(
     push('CSAT / NPS', `CSAT ${answers.csatScore ?? '—'} / NPS ${answers.npsScore ?? '—'}`);
   }
   push('Saran Layanan ICONNET', answers.saranIconnet);
+  push('Status Survei Terputus', answers.cutOffFromSection ? 'Cut Off (Callback)' : undefined);
   push('Status Kelengkapan Survei', answers.statusKelengkapan);
   push('Keterangan Tambahan', answers.keteranganTambahan);
   if (answers.tindakLanjutNs?.length) {

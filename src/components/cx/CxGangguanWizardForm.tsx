@@ -232,10 +232,36 @@ export function CxGangguanWizardForm({
     }
   };
 
+  const clearCutOffIfLeavingStatus = (targetSection: GangguanSectionId) => {
+    if (answers.cutOffFromSection && targetSection !== 'sec_26' && targetSection !== 'sec_27') {
+      const cleared: CxGangguanFormAnswers = {
+        ...answers,
+        cutOffFromSection: undefined,
+      };
+      setAnswers(cleared);
+      if (!ticket.formSubmittedAt) {
+        setCallStatus(deriveDefaultBucketStatusFromGangguan(connectionBranch, cleared));
+      }
+    }
+  };
+
+  const handleCutOff = () => {
+    if (!canEdit || connectionBranch !== 'connected') return;
+    setStepError(null);
+    setAnswers((prev) => ({
+      ...prev,
+      cutOffFromSection: currentSection,
+    }));
+    setCallStatus('callback');
+    setCurrentSection('sec_26');
+  };
+
   const handleBack = () => {
     if (currentIdx <= 0) return;
+    const prevSection = path[currentIdx - 1]!;
     setStepError(null);
-    setCurrentSection(path[currentIdx - 1]!);
+    clearCutOffIfLeavingStatus(prevSection);
+    setCurrentSection(prevSection);
   };
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
@@ -481,10 +507,20 @@ export function CxGangguanWizardForm({
           }))}
           currentStepId={currentSection}
           onSelectStep={(stepId) => {
+            const target = stepId as GangguanSectionId;
             setStepError(null);
-            setCurrentSection(stepId as GangguanSectionId);
+            clearCutOffIfLeavingStatus(target);
+            setCurrentSection(target);
           }}
           draftSavedAt={canEdit ? draftSavedAt : null}
+          onCutOff={
+            canEdit &&
+            connectionBranch === 'connected' &&
+            currentSection !== 'sec_26' &&
+            currentSection !== 'sec_27'
+              ? handleCutOff
+              : undefined
+          }
           onResetDraft={
             canEdit
               ? () => {
@@ -1154,6 +1190,12 @@ export function CxGangguanWizardForm({
 
           {currentSection === 'sec_26' ? (
             <div className="space-y-4">
+              {answers.cutOffFromSection ? (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                  Mode <strong>Cut Off</strong> (call / survei terputus) — Status antrean otomatis
+                  masuk <strong>Callback</strong>.
+                </div>
+              ) : null}
               {connectionBranch === 'disconnected' ? (
                 <div>
                   <label

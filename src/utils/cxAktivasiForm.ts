@@ -217,10 +217,23 @@ export function buildAktivasiPath(
   const path: AktivasiSectionId[] = [];
   let cursor: AktivasiSectionId | null = 'sec_3';
   const visited = new Set<AktivasiSectionId>();
+  const cutOffAt = answers.cutOffFromSection as AktivasiSectionId | undefined;
   while (cursor && !visited.has(cursor)) {
     path.push(cursor);
     visited.add(cursor);
+    if (cutOffAt && cursor === cutOffAt && cursor !== 'sec_14' && cursor !== 'sec_15') {
+      break;
+    }
     cursor = getNextAktivasiSectionId(cursor, answers);
+  }
+  if (cutOffAt && !visited.has('sec_14')) {
+    path.push('sec_14');
+    visited.add('sec_14');
+    const afterStatus = getNextAktivasiSectionId('sec_14', answers);
+    if (afterStatus && !visited.has(afterStatus)) {
+      path.push(afterStatus);
+      visited.add(afterStatus);
+    }
   }
   return path;
 }
@@ -337,6 +350,7 @@ export function sanitizeAktivasiAnswersForSubmit(
 ): CxGangguanFormAnswers {
   const cleaned: CxGangguanFormAnswers = {
     formVersion: 'aktivasi_v1',
+    cutOffFromSection: connectionBranch === 'connected' ? answers.cutOffFromSection : undefined,
     namaOnlineCso: answers.namaOnlineCso?.trim(),
     namaPelanggan: answers.namaPelanggan?.trim(),
     noTelepon: answers.noTelepon?.trim(),
@@ -394,6 +408,7 @@ export function deriveDefaultBucketStatusFromAktivasi(
   answers: CxGangguanFormAnswers,
 ): CxCallStatus {
   if (connectionBranch === 'disconnected') return 'disconnected';
+  if (answers.cutOffFromSection) return 'callback';
   if (answers.bersediaDihubungiLain === 'Ya' || answers.bersediaKontakLain === 'Ya') {
     return 'callback';
   }
@@ -526,6 +541,7 @@ export function extractAktivasiSummaryItems(
   if (answers.csatScore !== undefined) add('Skor CSAT (1-4)', `${answers.csatScore}/4`);
   if (answers.npsScore !== undefined) add('Skor NPS (1-10)', `${answers.npsScore}/10`);
   add('Saran Layanan ICONNET', answers.saranIconnet);
+  add('Status Survei Terputus', answers.cutOffFromSection ? 'Cut Off (Callback)' : undefined);
   add('Status Survei', answers.statusKelengkapan);
   add('Keterangan Tambahan', answers.keteranganTambahan);
   add('Tindak Lanjut NS', answers.tindakLanjutNs);

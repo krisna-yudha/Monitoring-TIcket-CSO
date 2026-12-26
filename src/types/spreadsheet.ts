@@ -227,6 +227,7 @@ export type CxConformityStatus = 'sesuai' | 'tidak_sesuai' | 'belum_terkonfirmas
 
 export interface CxGangguanFormAnswers {
   formVersion?: 'gangguan_v1' | 'aktivasi_v1';
+  cutOffFromSection?: string;
   namaOnlineCso?: string;
   namaPelanggan?: string;
   noTelepon?: string;

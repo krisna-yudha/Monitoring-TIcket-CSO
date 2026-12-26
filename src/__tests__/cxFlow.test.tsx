@@ -2277,4 +2277,206 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     expect(optionTexts[0]).toMatch(/Ready Akun/i);
     expect(optionTexts[optionTexts.length - 1]).toMatch(/Belum Ready/i);
   });
+
+  it('supports Cut Off button in Jejak Slide Form jumping to STATUS then KETERANGAN with automatic Callback status for both Gangguan and Aktivasi', async () => {
+    const cols = [
+      { key: 'col_0', label: 'Sumber Data', rawLabel: 'Sumber Data', index: 0, isUnnamed: false },
+      { key: 'col_1', label: 'idpermohonan', rawLabel: 'idpermohonan', index: 1, isUnnamed: false },
+      { key: 'col_2', label: 'idpelanggan', rawLabel: 'idpelanggan', index: 2, isUnnamed: false },
+      { key: 'col_3', label: 'namapelanggan', rawLabel: 'namapelanggan', index: 3, isUnnamed: false },
+      { key: 'col_4', label: 'teleponhp', rawLabel: 'teleponhp', index: 4, isUnnamed: false },
+      { key: 'col_5', label: 'tipemutasi', rawLabel: 'tipemutasi', index: 5, isUnnamed: false },
+      { key: 'col_6', label: 'namasbu', rawLabel: 'namasbu', index: 6, isUnnamed: false },
+    ];
+    const cutoffBatch: CxBatchRecord = {
+      ...sampleBatch,
+      id: 'cxb_cutoff',
+      batchName: 'Batch Cut Off',
+      columns: cols,
+    };
+    const gangTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_cutoff_gang',
+      batchId: 'cxb_cutoff',
+      ticketNo: 'RPH787UY',
+      customerName: 'HERI CAHYADI',
+      sourceCategory: 'Gangguan',
+      assignedToName: 'Rina CX',
+      cells: {
+        col_0: 'List Ticketing',
+        col_1: 'RPH787UY',
+        col_2: '31199001',
+        col_3: 'HERI CAHYADI',
+        col_4: '0812000111',
+        col_5: 'Gangguan',
+        col_6: 'SUMATERA TENGAH',
+      },
+    };
+    const aktTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_cutoff_akt',
+      batchId: 'cxb_cutoff',
+      rowNumber: 2,
+      ticketNo: 'A787UY02',
+      customerName: 'DEWI AKTIVASI',
+      sourceCategory: 'AKTIVASI',
+      assignedToName: 'Rina CX',
+      cells: {
+        col_0: 'Installation List',
+        col_1: 'A787UY02',
+        col_2: '31199002',
+        col_3: 'DEWI AKTIVASI',
+        col_4: '0812000222',
+        col_5: 'AKTIVASI',
+        col_6: 'JAWA BAGIAN BARAT',
+      },
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [cutoffBatch] });
+    vi.spyOn(apiClient, 'cxGetAgents').mockResolvedValue({ agents: [] });
+    vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [gangTicket, aktTicket],
+      totalItems: 2,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+    });
+    const submitSpy = vi.spyOn(apiClient, 'cxSubmitTicketForm').mockImplementation(async (id, payload) => ({
+      ticket: {
+        ...(id === gangTicket.id ? gangTicket : aktTicket),
+        callStatus: payload.callStatus ?? 'callback',
+        serviceType: payload.serviceType,
+        formSubmittedAt: now,
+      },
+    }));
+
+    renderAgentAt('/bucket', readyAgentUser);
+
+    await waitFor(() => {
+      expect(screen.getByRole('row', { name: /RPH787UY/i })).toBeInTheDocument();
+      expect(screen.getByRole('row', { name: /A787UY02/i })).toBeInTheDocument();
+    });
+
+    // 1. Gangguan Cut Off mid-call at Slide 2 (sec_4) -> jumps to sec_26 (STATUS) -> sec_27 (KETERANGAN) -> callback
+    fireEvent.click(
+      within(screen.getByRole('row', { name: /RPH787UY/i })).getByRole('button', {
+        name: /^Call Terhubung$/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 3: Greeting/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('radio', { name: /^Benar/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 4: Nama Responder Benar/i)).toBeInTheDocument();
+    });
+
+    const trailHeader = screen.getByRole('navigation', { name: /Jejak slide form/i });
+    fireEvent.click(within(trailHeader).getByRole('button', { name: /^Cut Off$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 26: STATUS/i)).toBeInTheDocument();
+      expect(screen.getByText(/call \/ survei terputus/i)).toBeInTheDocument();
+    });
+
+    // Stepping Kembali returns cleanly to sec_4, then Cut Off again jumps back to sec_26
+    fireEvent.click(screen.getByRole('button', { name: /^Kembali$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 4: Nama Responder Benar/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Cut Off$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 26: STATUS/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('radio', { name: /^Tidak lengkap$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 27: KETERANGAN/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Status Antrean Bucket/i)).toHaveValue('callback');
+      expect(screen.queryByRole('button', { name: /^Cut Off$/i })).not.toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/Masukkan keterangan tambahan/i), {
+      target: { value: 'Call terputus saat tanya kondisi internet' },
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Tidak perlu tindak lanjut NS/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Simpan Form Konfirmasi/i }));
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith(
+        'cxt_cutoff_gang',
+        expect.objectContaining({
+          serviceType: 'keluhan',
+          callOutcome: 'tersambung',
+          callStatus: 'callback',
+          agentNotes: 'Call terputus saat tanya kondisi internet',
+          formAnswers: expect.objectContaining({
+            greetingStatus: 'Benar',
+            cutOffFromSection: 'sec_4',
+            statusKelengkapan: 'Tidak lengkap',
+          }),
+        }),
+      );
+    });
+
+    // 2. Aktivasi Cut Off mid-call -> jumps to sec_14 (STATUS) -> sec_15 (KETERANGAN) -> callback
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    fireEvent.click(
+      within(screen.getByRole('row', { name: /A787UY02/i })).getByRole('button', {
+        name: /^Call Terhubung$/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Form Call Terhubung — Aktivasi/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('radio', { name: /^Benar$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 7: Kesediaan mengikuti survei/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Cut Off$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 14: Status Survei/i)).toBeInTheDocument();
+      expect(screen.getByText(/call \/ survei terputus/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('radio', { name: /^Tidak lengkap$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 15: Keterangan & Tindak Lanjut NS/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Status Antrean Bucket/i)).toHaveValue('callback');
+    });
+
+    fireEvent.change(screen.getByLabelText(/Masukkan keterangan tambahan/i), {
+      target: { value: 'Pelanggan terputus sebelum selesai survei aktivasi' },
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Tidak perlu tindak lanjut NS/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Simpan Form Konfirmasi/i }));
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith(
+        'cxt_cutoff_akt',
+        expect.objectContaining({
+          serviceType: 'new_activation',
+          callOutcome: 'tersambung',
+          callStatus: 'callback',
+          formAnswers: expect.objectContaining({
+            greetingStatus: 'Benar',
+            cutOffFromSection: 'sec_7',
+            statusKelengkapan: 'Tidak lengkap',
+          }),
+        }),
+      );
+    });
+  }, 15000);
 });
