@@ -158,6 +158,7 @@ export function createCxRoutes(
   const requireAuth = createAuthMiddleware(config.authSecret, userRepo);
 
   router.use(requireAuth, requireRole('agent', 'team_leader', 'admin'));
+const requireCxSupervisor = requireRole('team_leader', 'admin');
 
   const requireAgentReady = (
     req: AuthenticatedRequest,
@@ -299,7 +300,7 @@ export function createCxRoutes(
   // --- Upload Preview & Batches ---
   router.post(
     '/upload/preview',
-    requireAgentReady,
+    requireCxSupervisor,
     uploadFields,
     async (req: AuthenticatedRequest, res, next) => {
       try {
@@ -405,7 +406,7 @@ export function createCxRoutes(
     },
   );
 
-  router.post('/batches', requireAgentReady, uploadFields, async (req: AuthenticatedRequest, res, next) => {
+  router.post('/batches', requireCxSupervisor, uploadFields, async (req: AuthenticatedRequest, res, next) => {
     try {
       if (!req.user) {
         res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
@@ -494,7 +495,7 @@ export function createCxRoutes(
     }
   });
 
-  router.get('/batches/:id', requireAgentReady, async (req, res, next) => {
+  router.get('/batches/:id', requireCxSupervisor, async (req, res, next) => {
     try {
       const batchId = String(req.params.id ?? '');
       const batch = await cxRepo.getBatchById(batchId);
@@ -511,7 +512,7 @@ export function createCxRoutes(
     }
   });
 
-  router.post('/batches/:id/eliminate', requireAgentReady, async (req, res, next) => {
+  router.post('/batches/:id/eliminate', requireCxSupervisor, async (req, res, next) => {
     try {
       const batchId = String(req.params.id ?? '');
       const columnMapping =
@@ -530,7 +531,7 @@ export function createCxRoutes(
     }
   });
 
-  router.delete('/batches/:id', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
+  router.delete('/batches/:id', requireCxSupervisor, async (req: AuthenticatedRequest, res, next) => {
     try {
       const batchId = String(req.params.id ?? '');
       const batch = await cxRepo.getBatchById(batchId);
@@ -561,7 +562,7 @@ export function createCxRoutes(
   });
 
   // --- Elimination Presets ---
-  router.get('/presets', requireAgentReady, async (_req, res, next) => {
+  router.get('/presets', requireCxSupervisor, async (_req, res, next) => {
     try {
       const presets = await cxRepo.listPresets();
       res.json({ presets });
@@ -570,7 +571,7 @@ export function createCxRoutes(
     }
   });
 
-  router.post('/presets', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
+  router.post('/presets', requireCxSupervisor, async (req: AuthenticatedRequest, res, next) => {
     try {
       if (!req.user) {
         res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
@@ -598,7 +599,7 @@ export function createCxRoutes(
     }
   });
 
-  router.delete('/presets/:id', requireAgentReady, async (req, res, next) => {
+  router.delete('/presets/:id', requireCxSupervisor, async (req, res, next) => {
     try {
       const deleted = await cxRepo.deletePreset(String(req.params.id ?? ''));
       if (!deleted) {
@@ -614,7 +615,7 @@ export function createCxRoutes(
   });
 
   // --- Distribution & Reassign ---
-  router.post('/batches/:id/distribute', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
+  router.post('/batches/:id/distribute', requireCxSupervisor, async (req: AuthenticatedRequest, res, next) => {
     try {
       if (!req.user) {
         res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
@@ -648,7 +649,7 @@ export function createCxRoutes(
     }
   });
 
-  router.patch('/tickets/:id/reassign', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
+  router.patch('/tickets/:id/reassign', requireCxSupervisor, async (req: AuthenticatedRequest, res, next) => {
     try {
       if (!req.user) {
         res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });

@@ -42,80 +42,74 @@ interface CxNavItem {
   description: string;
 }
 
+const CX_NAV_DASHBOARD: CxNavItem = {
+  subPath: '',
+  label: 'Dashboard CX',
+  mobileLabel: 'Dashboard',
+  icon: LayoutDashboard,
+  description: 'Ringkasan pipeline & progres call tim CX',
+};
+
+const CX_NAV_UPLOAD: CxNavItem = {
+  subPath: '/upload',
+  label: 'Upload & Eliminasi',
+  mobileLabel: 'Upload',
+  icon: Upload,
+  description: 'Upload tarikan data Excel & eliminasi',
+};
+
+const CX_NAV_DISTRIBUTION: CxNavItem = {
+  subPath: '/distribution',
+  label: 'Distribution',
+  mobileLabel: 'Distribusi',
+  icon: Send,
+  description: 'Aktifkan akun Off-Duty & bagi rata tiket',
+};
+
+const CX_NAV_BUCKET: CxNavItem = {
+  subPath: '/bucket',
+  label: 'Bucket Saya',
+  mobileLabel: 'Bucket',
+  icon: Inbox,
+  description: 'Antrean call & form verifikasi',
+};
+
+const CX_NAV_RESULTS: CxNavItem = {
+  subPath: '/results',
+  label: 'Hasil Pengisian',
+  mobileLabel: 'Hasil',
+  icon: ClipboardList,
+  description: 'Rekap hasil kerja tim & ekspor laporan',
+};
+
+const CX_NAV_LOGS: CxNavItem = {
+  subPath: '/logs',
+  label: 'Monitoring Shift',
+  mobileLabel: 'Shift',
+  icon: Clock,
+  description: 'Log login, On-Duty, & aktivitas Agent CX',
+};
+
 const AGENT_NAV_ITEMS: CxNavItem[] = [
-  {
-    subPath: '',
-    label: 'Dashboard CX',
-    mobileLabel: 'Dashboard',
-    icon: LayoutDashboard,
-    description: 'Ringkasan pipeline & progres call tim CX',
-  },
-  {
-    subPath: '/upload',
-    label: 'Upload & Eliminasi',
-    mobileLabel: 'Upload',
-    icon: Upload,
-    description: 'Gabungkan Excel & saring data tiket',
-  },
-  {
-    subPath: '/distribution',
-    label: 'Distribution',
-    mobileLabel: 'Distribusi',
-    icon: Send,
-    description: 'Bagi rata tiket ke akun Ready',
-  },
-  {
-    subPath: '/bucket',
-    label: 'Bucket Saya',
-    mobileLabel: 'Bucket',
-    icon: Inbox,
-    description: 'Antrean call & form verifikasi',
-  },
-  {
-    subPath: '/results',
-    label: 'Hasil Pengisian',
-    mobileLabel: 'Hasil',
-    icon: ClipboardList,
-    description: 'Rekap hasil kerja tim & ekspor laporan',
-  },
+  CX_NAV_DASHBOARD,
+  CX_NAV_BUCKET,
+  CX_NAV_RESULTS,
 ];
 
 const TEAM_LEADER_NAV_ITEMS: CxNavItem[] = [
-  {
-    subPath: '',
-    label: 'Dashboard CX',
-    mobileLabel: 'Dashboard',
-    icon: LayoutDashboard,
-    description: 'Pantau KPI, performa & aktivasi Agent CX',
-  },
-  {
-    subPath: '/upload',
-    label: 'Upload & Eliminasi',
-    mobileLabel: 'Upload',
-    icon: Upload,
-    description: 'Upload tarikan data Excel & eliminasi',
-  },
-  {
-    subPath: '/distribution',
-    label: 'Distribution',
-    mobileLabel: 'Distribusi',
-    icon: Send,
-    description: 'Aktifkan akun Off-Duty & bagi rata tiket',
-  },
-  {
-    subPath: '/results',
-    label: 'Hasil Pengisian',
-    mobileLabel: 'Hasil',
-    icon: ClipboardList,
-    description: 'Pantau & tarik ekspor hasil survei tim CX',
-  },
-  {
-    subPath: '/logs',
-    label: 'Monitoring Shift',
-    mobileLabel: 'Shift',
-    icon: Clock,
-    description: 'Log login, On-Duty, & aktivitas Agent CX',
-  },
+  { ...CX_NAV_DASHBOARD, description: 'Pantau KPI, performa & aktivasi Agent CX' },
+  CX_NAV_UPLOAD,
+  CX_NAV_DISTRIBUTION,
+  { ...CX_NAV_RESULTS, description: 'Pantau & tarik ekspor hasil survei tim CX' },
+  CX_NAV_LOGS,
+];
+
+const ADMIN_CX_NAV_ITEMS: CxNavItem[] = [
+  CX_NAV_DASHBOARD,
+  CX_NAV_UPLOAD,
+  CX_NAV_DISTRIBUTION,
+  CX_NAV_BUCKET,
+  CX_NAV_RESULTS,
 ];
 
 function CxReadyGate({
@@ -139,7 +133,7 @@ function CxReadyGate({
       </h2>
       <p className="mt-1.5 max-w-md text-xs leading-relaxed text-text-secondary sm:text-sm">
         Aktifkan status <strong className="text-text-primary">Ready Akun</strong> terlebih dahulu
-        sebelum mengerjakan Upload &amp; Eliminasi, Distribution, Bucket Saya, maupun Hasil Pengisian.
+        sebelum mengerjakan Bucket Saya maupun Hasil Pengisian.
       </p>
       <button
         type="button"
@@ -170,7 +164,11 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
   };
 
   const isTeamLeader = user?.role === 'team_leader';
-  const navItems = isTeamLeader ? TEAM_LEADER_NAV_ITEMS : AGENT_NAV_ITEMS;
+  const navItems = isTeamLeader
+    ? TEAM_LEADER_NAV_ITEMS
+    : user?.role === 'admin'
+      ? ADMIN_CX_NAV_ITEMS
+      : AGENT_NAV_ITEMS;
 
   const currentNav =
     navItems.find((item) => {
@@ -502,7 +500,7 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
                         <div className="text-xs text-amber-900">
                           <p className="font-bold">Akun Anda Belum Ready (Belum On-Duty)</p>
                           <p className="text-amber-800">
-                            Aktifkan Ready Akun terlebih dahulu agar dapat membuka Upload &amp; Eliminasi, Distribution, Bucket Saya, Hasil Pengisian, dan menerima distribusi tiket.
+                            Aktifkan Ready Akun terlebih dahulu agar dapat membuka Bucket Saya, Hasil Pengisian, dan menerima distribusi tiket.
                           </p>
                         </div>
                       </div>
@@ -524,8 +522,8 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
             <Route
               path="upload"
               element={
-                isAgentNotReady ? (
-                  <CxReadyGate onActivate={() => void handleToggleDuty()} loading={togglingDuty} />
+                !canSuperviseCx ? (
+                  <Navigate to={basePath || '/'} replace />
                 ) : (
                   <CxUploadEliminationPage basePath={basePath} />
                 )
@@ -534,8 +532,8 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
             <Route
               path="distribution"
               element={
-                isAgentNotReady ? (
-                  <CxReadyGate onActivate={() => void handleToggleDuty()} loading={togglingDuty} />
+                !canSuperviseCx ? (
+                  <Navigate to={basePath || '/'} replace />
                 ) : (
                   <CxDistributionPage basePath={basePath} />
                 )
@@ -581,7 +579,9 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
       {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Navigasi mobile CX"
-        className="fixed right-0 bottom-0 left-0 z-40 grid grid-cols-5 border-t border-border bg-white/95 backdrop-blur-xs md:hidden"
+        className={`fixed right-0 bottom-0 left-0 z-40 grid border-t border-border bg-white/95 backdrop-blur-xs md:hidden ${
+          navItems.length === 3 ? 'grid-cols-3' : 'grid-cols-5'
+        }`}
       >
         {navItems.map((item) => {
           const Icon = item.icon;

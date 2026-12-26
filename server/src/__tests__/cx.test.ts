@@ -956,6 +956,11 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
 
   it('combines 2 uploaded files in /api/cx/upload/preview and /api/cx/batches', async () => {
     const { app } = createCxTestEnv();
+    const tlRes = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'tl_cx', password: 'tl123' });
+    const tlToken = tlRes.body.token as string;
+
     const agent1Res = await request(app)
       .post('/api/auth/login')
       .send({ username: 'agent1', password: 'agent123' });
@@ -979,23 +984,30 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     ].join('\n');
     const retailBuf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(retailTsv, 'utf16le')]);
 
-    // Before Ready Akun (isOnDuty=false), agent1 is blocked from upload/preview
-    const blockedPreview = await request(app)
-      .post('/api/cx/upload/preview')
-      .set('Authorization', `Bearer ${agent1Token}`)
-      .attach('files', installBuf, 'InstallationList_test.xls');
-    expect(blockedPreview.status).toBe(403);
-    expect(blockedPreview.body.error.code).toBe('AGENT_NOT_READY');
-
-    // Agent activates Ready Akun first
+    // Agent CX (even when Ready) cannot access Upload & Elimination endpoints (Team Leader / Admin only)
     await request(app)
       .patch('/api/cx/duty')
       .set('Authorization', `Bearer ${agent1Token}`)
       .send({ isOnDuty: true });
 
-    const previewRes = await request(app)
+    const blockedPreview = await request(app)
       .post('/api/cx/upload/preview')
       .set('Authorization', `Bearer ${agent1Token}`)
+      .attach('files', installBuf, 'InstallationList_test.xls');
+    expect(blockedPreview.status).toBe(403);
+    expect(blockedPreview.body.error.code).toBe('FORBIDDEN');
+
+    const blockedBatchCreate = await request(app)
+      .post('/api/cx/batches')
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .field('batchName', 'Blocked Batch')
+      .attach('files', installBuf, 'InstallationList_test.xls');
+    expect(blockedBatchCreate.status).toBe(403);
+    expect(blockedBatchCreate.body.error.code).toBe('FORBIDDEN');
+
+    const previewRes = await request(app)
+      .post('/api/cx/upload/preview')
+      .set('Authorization', `Bearer ${tlToken}`)
       .attach('files', installBuf, 'InstallationList_test.xls')
       .attach('files', retailBuf, 'ListTicketingRetail_test.xls');
     expect(previewRes.status).toBe(200);
@@ -1010,7 +1022,7 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
 
     const batchRes = await request(app)
       .post('/api/cx/batches')
-      .set('Authorization', `Bearer ${agent1Token}`)
+      .set('Authorization', `Bearer ${tlToken}`)
       .field('batchName', 'Combined CX Batch')
       .field('eliminationConfig', JSON.stringify(previewRes.body.suggestedEliminationConfig))
       .attach('files', installBuf, 'InstallationList_test.xls')
@@ -1052,6 +1064,11 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
       .send({ username: 'agent2', password: 'agent123' });
     const agent2Token = agent2Res.body.token as string;
 
+    const tlRes = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'tl_cx', password: 'tl123' });
+    const tlToken = tlRes.body.token as string;
+
     const adminRes = await request(app)
       .post('/api/auth/login')
       .send({ username: 'admin', password: 'admin123' });
@@ -1063,14 +1080,15 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
       .set('Authorization', `Bearer ${csoToken}`);
     expect(csoBlocked.status).toBe(403);
 
-    // Agent 1 is Belum Ready (isOnDuty=false) -> cannot work in CX endpoints
+    // Agent 1 is strictly blocked from Upload/Distribution regardless of Ready status,
+    // and Belum Ready blocks Bucket/work endpoints with AGENT_NOT_READY
     const xlsxBuffer = await buildSampleXlsxBuffer();
     const blockedUpload = await request(app)
       .post('/api/cx/upload/preview')
       .set('Authorization', `Bearer ${agent1Token}`)
       .attach('file', xlsxBuffer, 'cx-sample.xlsx');
     expect(blockedUpload.status).toBe(403);
-    expect(blockedUpload.body.error.code).toBe('AGENT_NOT_READY');
+    expect(blockedUpload.body.error.code).toBe('FORBIDDEN');
 
     const blockedBucket = await request(app)
       .get('/api/cx/tickets?scope=bucket&assignedTo=me')
@@ -1127,21 +1145,38 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
       .set('Authorization', `Bearer ${agent2Token}`)
       .send({ isOnDuty: true });
 
-    // Preset creation now succeeds when Agent 1 is Ready Akun
-    const presetRes = await request(app)
+    // Ready Agent CX still CANNOT call presets, batch elimination details, or distribute (Team Leader / Admin only),
+    // but CAN list batch metadata for Bucket / Results date filters
+    const agentListBatches = await request(app)
+      .get('/api/cx/batches')
+      .set('Authorization', `Bearer ${agent1Token}`);
+    expect(agentListBatches.status).toBe(200);
+
+    const agentPresetBlocked = await request(app)
       .post('/api/cx/presets')
       .set('Authorization', `Bearer ${agent1Token}`)
+      .send({ name: 'Blocked Preset', config: eliminationConfig });
+    expect(agentPresetBlocked.status).toBe(403);
+    expect(agentPresetBlocked.body.error.code).toBe('FORBIDDEN');
+
+    const agentDistBlocked = await request(app)
+      .post(`/api/cx/batches/${batchId}/distribute`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({ mode: 'round_robin' });
+    expect(agentDistBlocked.status).toBe(403);
+    expect(agentDistBlocked.body.error.code).toBe('FORBIDDEN');
+
+    // Team Leader CX creates elimination preset & distributes tickets evenly
+    const presetRes = await request(app)
+      .post('/api/cx/presets')
+      .set('Authorization', `Bearer ${tlToken}`)
       .send({ name: 'Preset Dedupe + HP', config: eliminationConfig });
     expect(presetRes.status).toBe(201);
-    await request(app)
-      .patch('/api/cx/duty')
-      .set('Authorization', `Bearer ${agent2Token}`)
-      .send({ isOnDuty: true });
 
     // Distribute with globalQuota=1 -> 2 tickets distributed, 1 remains unassigned
     const quotaDist = await request(app)
       .post(`/api/cx/batches/${batchId}/distribute`)
-      .set('Authorization', `Bearer ${agent1Token}`)
+      .set('Authorization', `Bearer ${tlToken}`)
       .send({ mode: 'global_quota', globalQuota: 1 });
     expect(quotaDist.status).toBe(200);
     expect(quotaDist.body.assignedCount).toBe(2);
@@ -1150,7 +1185,7 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     // Distribute remaining 1 with round_robin -> total 3 distributed
     const rrDist = await request(app)
       .post(`/api/cx/batches/${batchId}/distribute`)
-      .set('Authorization', `Bearer ${agent1Token}`)
+      .set('Authorization', `Bearer ${tlToken}`)
       .send({ mode: 'round_robin' });
     expect(rrDist.status).toBe(200);
     expect(rrDist.body.assignedCount).toBe(1);
@@ -1259,6 +1294,14 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
         (item: CxTicketRecord) => item.discrepancyReason === 'Bandwidth belum sesuai paket',
       ),
     ).toBe(true);
+
+    // Agent CX cannot manually reassign tickets (Team Leader / Admin only)
+    const agentReassignBlocked = await request(app)
+      .patch(`/api/cx/tickets/${ticketId1}/reassign`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({ toAgentId: 'usr_agent_2' });
+    expect(agentReassignBlocked.status).toBe(403);
+    expect(agentReassignBlocked.body.error.code).toBe('FORBIDDEN');
 
     // Admin can monitor dashboard & manually reassign ticket to Agent 2
     const adminDash = await request(app)

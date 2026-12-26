@@ -43,6 +43,7 @@ import { formatDateTime, formatNumber } from '../../utils/formatters';
 export function CxResultsPage() {
   const { user } = useAuth();
   const { showToast } = useToast();
+  const canReassign = user?.role === 'team_leader' || user?.role === 'admin';
 
   const [batches, setBatches] = useState<CxBatchRecord[]>([]);
   const [agents, setAgents] = useState<CxAgentStatus[]>([]);
@@ -549,18 +550,20 @@ export function CxResultsPage() {
                               </>
                             )}
                           </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setReassignTarget(t);
-                            }}
-                            title="Reassign ke Agent CX lain"
-                            aria-label="Reassign tiket"
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-white text-xs font-medium text-slate-600 hover:bg-slate-50"
-                          >
-                            <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
+                          {canReassign ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setReassignTarget(t);
+                              }}
+                              title="Reassign ke Agent CX lain"
+                              aria-label="Reassign tiket"
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-white text-xs font-medium text-slate-600 hover:bg-slate-50"
+                            >
+                              <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          ) : null}
                         </div>
                       </td>
                     </tr>

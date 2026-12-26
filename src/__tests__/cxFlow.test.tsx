@@ -113,6 +113,18 @@ const readyAgentUser: AuthUser = {
   isOnDuty: true,
 };
 
+const teamLeaderUser: AuthUser = {
+  id: 'usr_tl_1',
+  name: 'Sinta TL CX',
+  username: 'tl_cx',
+  role: 'team_leader',
+  subRole: 'Team Leader Customer Experience',
+  isActive: true,
+  isOnDuty: false,
+  createdAt: now,
+  updatedAt: now,
+};
+
 describe('Customer Experience (CX) Frontend Flows', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -201,7 +213,8 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       ).toBeInTheDocument();
       expect(screen.getAllByTitle('Belum Call: 1').length).toBeGreaterThan(0);
       expect(screen.getByText(/Tersaring:/i)).toBeInTheDocument();
-      expect(screen.queryByText(/1\. Upload & Eliminasi/i)).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: /Upload & Eliminasi/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: /Distribution/i })).not.toBeInTheDocument();
     });
 
     // While Belum Ready, navigating to Bucket Saya blocks workspace behind Ready gate
@@ -552,15 +565,8 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       uniqueValues: {},
     });
 
-    // When Agent is Belum Ready, Upload page is locked behind Ready Akun gate
-    const gatedRender = renderAgentAt('/upload', agentUser);
-    await waitFor(() => {
-      expect(screen.getByRole('region', { name: /Validasi status Ready Akun/i })).toBeInTheDocument();
-      expect(screen.queryByLabelText(/Pilih File #1/i)).not.toBeInTheDocument();
-    });
-    gatedRender.unmount();
-
-    renderAgentAt('/upload', readyAgentUser);
+    // Agent CX does not have Upload & Eliminasi; Team Leader CX opens it without Ready gate
+    renderAgentAt('/upload', teamLeaderUser);
 
     await waitFor(() => {
       expect(screen.getByLabelText(/Pilih File #1/i)).toBeInTheDocument();
@@ -1415,7 +1421,7 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       totalPages: 1,
     });
 
-    renderAgentAt('/distribution', readyAgentUser);
+    renderAgentAt('/distribution', teamLeaderUser);
 
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Distribution', level: 1 })).toBeInTheDocument();
@@ -1467,7 +1473,7 @@ describe('Customer Experience (CX) Frontend Flows', () => {
 
     const expectedDateLabel = formatCxUploadDateLabel(expiredBatch.createdAt);
 
-    renderAgentAt('/upload', readyAgentUser);
+    renderAgentAt('/upload', teamLeaderUser);
 
     await waitFor(() => {
       expect(screen.getByText(/Hanya menyimpan tiket terdistribusi/i)).toBeInTheDocument();
@@ -2677,6 +2683,46 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     fireEvent.click(screen.getByRole('button', { name: /Log Detail/i }));
     await waitFor(() => {
       expect(screen.getByText('On-Duty diaktifkan oleh Team Leader CX')).toBeInTheDocument();
+    });
+  });
+
+  it('hides Upload & Distribution from Agent CX navigation and redirects direct /upload & /distribution access', async () => {
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [sampleBatch] });
+    vi.spyOn(apiClient, 'cxGetDashboard').mockResolvedValue({
+      summary: {
+        totalUploaded: 2,
+        totalEligible: 2,
+        totalEliminated: 0,
+        totalUnassigned: 0,
+        totalDistributed: 2,
+        pendingCount: 2,
+        callbackCount: 0,
+        completedCount: 0,
+        disconnectedCount: 0,
+        sesuaiCount: 0,
+        tidakSesuaiCount: 0,
+        keluhanStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
+        newActivationStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
+        agents: [],
+      },
+    });
+
+    const uploadRedirectView = renderAgentAt('/upload', readyAgentUser);
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Dashboard CX', level: 1 })).toBeInTheDocument();
+      expect(screen.queryByLabelText(/Pilih File #1/i)).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: /Upload & Eliminasi/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: /Distribution/i })).not.toBeInTheDocument();
+      expect(screen.getAllByRole('link', { name: /Bucket Saya/i }).length).toBeGreaterThan(0);
+      expect(screen.getAllByRole('link', { name: /Hasil Pengisian/i }).length).toBeGreaterThan(0);
+    });
+    uploadRedirectView.unmount();
+
+    renderAgentAt('/distribution', readyAgentUser);
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Dashboard CX', level: 1 })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Mulai Distribusi/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: /Distribution/i })).not.toBeInTheDocument();
     });
   });
 });
