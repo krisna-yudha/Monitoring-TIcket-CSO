@@ -23,6 +23,10 @@ import type {
   SpreadsheetColumn,
 } from '../../types/spreadsheet';
 import {
+  CxWizardStepTrail,
+  formatWizardStepShortLabel,
+} from './CxWizardStepTrail';
+import {
   AKTIVASI_MEDIA_PENDAFTARAN_OPTIONS,
   AKTIVASI_NS_FOLLOWUP_OPTIONS,
   AKTIVASI_REALISASI_OPTIONS,
@@ -487,6 +491,18 @@ export function CxAktivasiWizardForm({
             </div>
           ) : null}
         </div>
+
+        <CxWizardStepTrail
+          steps={path.map((id) => ({
+            id,
+            label: formatWizardStepShortLabel(AKTIVASI_SECTION_TITLES[id]),
+          }))}
+          currentStepId={currentSection}
+          onSelectStep={(stepId) => {
+            setStepError(null);
+            setCurrentSection(stepId as AktivasiSectionId);
+          }}
+        />
 
         {/* Active Section Body (Sections 3..18 per aktivasi.drawio) */}
         <div className="space-y-4 rounded-xl border border-border bg-white p-4 shadow-2xs">

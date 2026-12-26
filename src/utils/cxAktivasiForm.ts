@@ -164,25 +164,38 @@ export function getNextAktivasiSectionId(
     case 'sec_1':
       return 'sec_3';
     case 'sec_3':
-      return answers.greetingStatus === 'Salah' ? 'sec_4' : 'sec_7';
+      if (answers.greetingStatus === 'Benar') return 'sec_7';
+      if (answers.greetingStatus === 'Salah') return 'sec_4';
+      return null;
     case 'sec_4':
-      return answers.mengetahuiProses === 'Tidak mengetahui' ? 'sec_5' : 'sec_7';
+      if (answers.mengetahuiProses === 'Ya, mengetahui') return 'sec_7';
+      if (answers.mengetahuiProses === 'Tidak mengetahui') return 'sec_5';
+      return null;
     case 'sec_5':
-      return answers.bersediaKontakLain === 'Ya' ? 'sec_6' : 'sec_14';
+      if (answers.bersediaKontakLain === 'Ya') return 'sec_6';
+      if (answers.bersediaKontakLain === 'Tidak') return 'sec_14';
+      return null;
     case 'sec_6':
       return 'sec_14';
     case 'sec_7':
-      return answers.bersediaSurvei === 'Tidak bersedia' ? 'sec_8' : 'sec_10';
+      if (answers.bersediaSurvei === 'Bersedia') return 'sec_10';
+      if (answers.bersediaSurvei === 'Tidak bersedia') return 'sec_8';
+      return null;
     case 'sec_8':
-      return answers.bersediaDihubungiLain === 'Ya' ? 'sec_9' : 'sec_14';
+      if (answers.bersediaDihubungiLain === 'Ya') return 'sec_9';
+      if (answers.bersediaDihubungiLain === 'Tidak') return 'sec_14';
+      return null;
     case 'sec_9':
       return 'sec_14';
     case 'sec_10':
       if (answers.layananBisaDigunakan === 'Bisa') return 'sec_12';
       if (answers.layananBisaDigunakan === 'Bisa namun kendala') return 'sec_11';
-      return 'sec_14';
+      if (answers.layananBisaDigunakan === 'Tidak bisa') return 'sec_14';
+      return null;
     case 'sec_11':
-      return answers.lanjutSurveiKendala === 'Lanjut survei' ? 'sec_12' : 'sec_14';
+      if (answers.lanjutSurveiKendala === 'Lanjut survei') return 'sec_12';
+      if (answers.lanjutSurveiKendala === 'Tidak') return 'sec_14';
+      return null;
     case 'sec_12':
       return 'sec_13';
     case 'sec_13':

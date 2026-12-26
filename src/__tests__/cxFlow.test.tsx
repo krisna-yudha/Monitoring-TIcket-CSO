@@ -1066,10 +1066,28 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     fireEvent.click(screen.getByLabelText(/^Benar/i));
     fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
-    // sec_4: Kondisi Internet -> Normal
+    // sec_4: Kondisi Internet -> Normal & verify readable slide trail shows visited & active slides
     await waitFor(() => {
       expect(screen.getByText(/Bagian 4: Nama Responder Benar/i)).toBeInTheDocument();
     });
+    const gangTrail = screen.getByRole('navigation', { name: /Jejak slide form/i });
+    expect(within(gangTrail).getByText(/Slide 2 dari 2/i)).toBeInTheDocument();
+    expect(
+      within(gangTrail).getByRole('button', { name: /Kembali ke slide Greeting/i }),
+    ).toBeInTheDocument();
+
+    // Clicking visited slide pill jumps back to Greeting, then Lanjut returns to Nama Responder Benar
+    fireEvent.click(
+      within(gangTrail).getByRole('button', { name: /Kembali ke slide Greeting/i }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 3: Greeting/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 4: Nama Responder Benar/i)).toBeInTheDocument();
+    });
+
     fireEvent.click(screen.getByRole('radio', { name: /^Normal$/i }));
     fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
@@ -1716,11 +1734,20 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     answerGroup(/pernah menghubungi Contact Center/i, /^Tidak$/i);
     fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
-    // sec_13 Download MyICON+ -> Sudah -> Penggunaan MyICON+
     // After sec_12, Aktivasi routes directly to CSAT & NPS (sec_13) without MyICON+ sections
     await waitFor(() => {
       expect(screen.getByText(/Bagian 13: CSAT dan NPS/i)).toBeInTheDocument();
     });
+    const aktTrail = screen.getByRole('navigation', { name: /Jejak slide form/i });
+    expect(within(aktTrail).getByText(/Slide 5 dari 7/i)).toBeInTheDocument();
+    expect(
+      within(aktTrail).getByRole('button', { name: /Kembali ke slide Greeting/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(aktTrail).getByRole('button', {
+        name: /Kembali ke slide Pertanyaan Pendaftaran dan Aktivasi/i,
+      }),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/sudah mengunduh aplikasi MyICON\+/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/pernah menggunakan aplikasi MyICON\+/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/menghubungkan akun/i)).not.toBeInTheDocument();

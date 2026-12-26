@@ -23,6 +23,10 @@ import type {
   SpreadsheetColumn,
 } from '../../types/spreadsheet';
 import {
+  CxWizardStepTrail,
+  formatWizardStepShortLabel,
+} from './CxWizardStepTrail';
+import {
   GANGGUAN_KANAL_CC_OPTIONS,
   GANGGUAN_NS_FOLLOWUP_OPTIONS,
   GANGGUAN_SBU_OPTIONS,
@@ -479,6 +483,18 @@ export function CxGangguanWizardForm({
             </div>
           ) : null}
         </div>
+
+        <CxWizardStepTrail
+          steps={path.map((id) => ({
+            id,
+            label: formatWizardStepShortLabel(GANGGUAN_SECTION_TITLES[id]),
+          }))}
+          currentStepId={currentSection}
+          onSelectStep={(stepId) => {
+            setStepError(null);
+            setCurrentSection(stepId as GangguanSectionId);
+          }}
+        />
 
         {/* Active Section Body (Sections 3..27) */}
         <div className="space-y-4 rounded-xl border border-border bg-white p-4 shadow-2xs">
