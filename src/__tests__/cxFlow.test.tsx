@@ -1183,7 +1183,10 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     // sec_20: Saran MyICON+ (opsional)
     fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
-    // sec_25: CSAT, NPS, Saran ICONNET
+    // sec_25: CSAT, NPS, Saran ICONNET -> must preview and route to STATUS HUBUNGKAN AKUN MYICON+ (sec_24)
+    const csatTrail = screen.getByRole('navigation', { name: /Jejak slide form/i });
+    expect(within(csatTrail).getByText(/STATUS HUBUNGKAN AKUN MYICON\+/i)).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: /^CSAT 4$/i }));
     fireEvent.click(screen.getByRole('button', { name: /^NPS 9$/i }));
     fireEvent.change(screen.getByLabelText(/Silakan memberikan saran untuk meningkatkan layanan ICONNET/i), {
@@ -1191,7 +1194,19 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
+    // sec_24: STATUS HUBUNGKAN AKUN MYICON+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 24: STATUS HUBUNGKAN AKUN MYICON\+/i)).toBeInTheDocument();
+    });
+    fireEvent.click(
+      screen.getByRole('radio', { name: /^Tidak dipandu \/ Hanya edukasi cara pemakaian MyICON\+$/i }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
     // sec_26: STATUS
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 26: STATUS/i)).toBeInTheDocument();
+    });
     fireEvent.click(screen.getByRole('radio', { name: /^Lengkap$/i }));
     fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
@@ -1224,6 +1239,7 @@ describe('Customer Experience (CX) Frontend Flows', () => {
             detailKendalaMyIcon: 'OTP kadang terlambat masuk',
             csatScore: 4,
             npsScore: 9,
+            statusHubungkanAkun: 'Tidak dipandu / Hanya edukasi cara pemakaian MyICON+',
             statusKelengkapan: 'Lengkap',
             tindakLanjutNs: ['Tidak perlu tindak lanjut NS'],
           }),

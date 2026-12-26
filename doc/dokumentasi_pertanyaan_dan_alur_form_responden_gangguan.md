@@ -291,8 +291,7 @@ Dokumentasi ini berisi **daftar lengkap pertanyaan, pilihan jawaban, dan mekanis
 * **Pertanyaan 3:**
   * Bapak /Ibu ( Nama ) Silakan memberikan saran untuk meningkatkan layanan ICONNET *(Teks Singkat / Wajib)*
 * **Alur Setelah Diisi:**
-  * Jika datang setelah **Bagian 23: Panduan MyICON+** (`ICRM = Belum` dan `Penggunaan != Tidak terjawab`) → Lanjut ke **Bagian 24: STATUS HUBUNGKAN AKUN MYICON+ (`-112`)**
-  * Jika datang dari **Bagian 20 (`ICRM = Sudah`)** atau **Bagian 22 (`Tidak terjawab`)** → Lanjut ke **Bagian 26: STATUS (`-13`)**
+  * Lanjut ke **Bagian 24: STATUS HUBUNGKAN AKUN MYICON+ (`-112`)** (lalu lanjut ke **Bagian 26: STATUS (`-13`)**), baik yang datang dari **Bagian 20: Saran terhadap MyICON+ (`ICRM = Sudah`)**, **Bagian 22 (`Tidak terjawab`)**, maupun **Bagian 23: Panduan MyICON+**
 
 ---
 

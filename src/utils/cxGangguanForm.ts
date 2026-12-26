@@ -303,14 +303,7 @@ export function getNextGangguanSectionId(
     case 'sec_24':
       return answers.statusHubungkanAkun ? 'sec_26' : null;
     case 'sec_25':
-      if (
-        answers.icrmSudahHubungkanMyIcon === 'Belum' &&
-        answers.penggunaanMyIcon &&
-        answers.penggunaanMyIcon !== 'Tidak terjawab'
-      ) {
-        return 'sec_24';
-      }
-      return 'sec_26';
+      return 'sec_24';
     case 'sec_26':
       return answers.statusKelengkapan ? 'sec_27' : null;
     case 'sec_27':
