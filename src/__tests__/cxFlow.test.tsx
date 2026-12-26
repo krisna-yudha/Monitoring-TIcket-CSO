@@ -1847,4 +1847,274 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       expect(screen.getByText('Kecepatan Sesuai Paket')).toBeInTheDocument();
     });
   }, 15000);
+
+  it('auto-saves and restores form draft per ticket across modal closes, isolates tickets, supports Reset Draf, and clears draft upon submit', async () => {
+    const sharedCols = [
+      { key: 'col_0', label: 'Sumber Data', rawLabel: 'Sumber Data', index: 0, isUnnamed: false },
+      { key: 'col_1', label: 'idpermohonan', rawLabel: 'idpermohonan', index: 1, isUnnamed: false },
+      { key: 'col_2', label: 'idpelanggan', rawLabel: 'idpelanggan', index: 2, isUnnamed: false },
+      { key: 'col_3', label: 'namapelanggan', rawLabel: 'namapelanggan', index: 3, isUnnamed: false },
+      { key: 'col_4', label: 'teleponhp', rawLabel: 'teleponhp', index: 4, isUnnamed: false },
+      { key: 'col_5', label: 'tipemutasi', rawLabel: 'tipemutasi', index: 5, isUnnamed: false },
+      { key: 'col_6', label: 'namasbu', rawLabel: 'namasbu', index: 6, isUnnamed: false },
+    ];
+    const draftBatch: CxBatchRecord = {
+      ...sampleBatch,
+      id: 'cxb_draft_test',
+      batchName: 'Batch Draf',
+      columns: sharedCols,
+    };
+    const gangguanTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_draft_gangguan',
+      batchId: 'cxb_draft_test',
+      batchName: 'Batch Draf',
+      ticketNo: 'RPH9001',
+      customerName: 'BUDI DRAFT',
+      customerPhone: '08111111111',
+      sourceCategory: 'Gangguan',
+      assignedToName: 'Rina CX',
+      cells: {
+        col_0: 'List Ticketing',
+        col_1: 'RPH9001',
+        col_2: '31100001',
+        col_3: 'BUDI DRAFT',
+        col_4: '08111111111',
+        col_5: 'Gangguan',
+        col_6: 'JAWA BAGIAN BARAT',
+      },
+    };
+    const aktivasiTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_draft_aktivasi',
+      batchId: 'cxb_draft_test',
+      batchName: 'Batch Draf',
+      rowNumber: 2,
+      ticketNo: 'A99002',
+      customerName: 'SITI DRAFT',
+      customerPhone: '08222222222',
+      sourceCategory: 'AKTIVASI',
+      assignedToName: 'Rina CX',
+      cells: {
+        col_0: 'Installation List',
+        col_1: 'A99002',
+        col_2: '31100002',
+        col_3: 'SITI DRAFT',
+        col_4: '08222222222',
+        col_5: 'AKTIVASI',
+        col_6: 'JAWA BAGIAN TENGAH',
+      },
+    };
+
+    let currentTickets = [gangguanTicket, aktivasiTicket];
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [draftBatch] });
+    vi.spyOn(apiClient, 'cxGetAgents').mockResolvedValue({ agents: [] });
+    vi.spyOn(apiClient, 'cxQueryTickets').mockImplementation(async () => ({
+      items: currentTickets,
+      totalItems: currentTickets.length,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+    }));
+    const submitSpy = vi.spyOn(apiClient, 'cxSubmitTicketForm').mockImplementation(async (ticketId) => {
+      const submittedAt = new Date().toISOString();
+      currentTickets = currentTickets.map((t) =>
+        t.id === ticketId
+          ? {
+              ...t,
+              callStatus: 'completed',
+              serviceType: 'keluhan',
+              callOutcome: 'tersambung',
+              conformityStatus: 'sesuai',
+              formSubmittedAt: submittedAt,
+            }
+          : t,
+      );
+      return {
+        ticket: currentTickets.find((t) => t.id === ticketId)!,
+      };
+    });
+
+    renderAgentAt('/bucket', readyAgentUser);
+
+    await waitFor(() => {
+      expect(screen.getByRole('row', { name: /RPH9001/i })).toBeInTheDocument();
+      expect(screen.getByRole('row', { name: /A99002/i })).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Draf Tersimpan/i)).not.toBeInTheDocument();
+
+    // 1. Buka tiket Gangguan (RPH9001), isi sebagian hingga slide Kesediaan Survei, lalu Tutup
+    const rowGangguanBefore = screen.getByRole('row', { name: /RPH9001/i });
+    fireEvent.click(within(rowGangguanBefore).getByRole('button', { name: /^Call Terhubung$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 3: Greeting/i)).toBeInTheDocument();
+    });
+    expect(within(screen.getByRole('dialog')).queryByText(/Draf tersimpan/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText(/^Benar/i));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 4: Nama Responder Benar/i)).toBeInTheDocument();
+      expect(within(screen.getByRole('dialog')).getByText(/Draf tersimpan/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('radio', { name: /^Normal$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 8: Kesediaan mengikuti survei/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Tutup$/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    expect(
+      within(screen.getByRole('row', { name: /RPH9001/i })).getByText(/Draf Tersimpan/i),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('row', { name: /A99002/i })).queryByText(/Draf Tersimpan/i),
+    ).not.toBeInTheDocument();
+
+    // 2. Buka tiket Aktivasi (A99002) -> isolasi bersih, isi sebagian, Tutup, buka lagi & Reset Draf
+    fireEvent.click(
+      within(screen.getByRole('row', { name: /A99002/i })).getByRole('button', {
+        name: /^Call Terhubung$/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Form Call Terhubung — Aktivasi/i)).toBeInTheDocument();
+      expect(screen.getByText(/Bagian 3: Greeting/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('radio', { name: /^Benar$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 7: Kesediaan mengikuti survei/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Tutup$/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    expect(
+      within(screen.getByRole('row', { name: /A99002/i })).getByText(/Draf Tersimpan/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      within(screen.getByRole('row', { name: /A99002/i })).getByRole('button', {
+        name: /^Call Terhubung$/i,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 7: Kesediaan mengikuti survei/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Reset Draf$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 3: Greeting/i)).toBeInTheDocument();
+      expect(
+        within(screen.getByRole('dialog')).queryByText(/Draf tersimpan/i),
+      ).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Tutup$/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    expect(
+      within(screen.getByRole('row', { name: /A99002/i })).queryByText(/Draf Tersimpan/i),
+    ).not.toBeInTheDocument();
+    expect(
+      within(screen.getByRole('row', { name: /RPH9001/i })).getByText(/Draf Tersimpan/i),
+    ).toBeInTheDocument();
+
+    // 3. Buka lagi RPH9001 -> langsung lanjut di Bagian 8 dengan jejak lengkap & jawaban terjaga -> Submit menghapus draf
+    fireEvent.click(
+      within(screen.getByRole('row', { name: /RPH9001/i })).getByRole('button', {
+        name: /^Call Terhubung$/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 8: Kesediaan mengikuti survei/i)).toBeInTheDocument();
+    });
+    const resumedTrail = screen.getByRole('navigation', { name: /Jejak slide form/i });
+    expect(within(resumedTrail).getByText(/Slide 3 dari 3/i)).toBeInTheDocument();
+    expect(
+      within(resumedTrail).getByRole('button', { name: /Kembali ke slide Greeting/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(resumedTrail).getByRole('button', { name: /Kembali ke slide Nama Responder Benar/i }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Kembali$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 4: Nama Responder Benar/i)).toBeInTheDocument();
+      expect(screen.getByRole('radio', { name: /^Normal$/i })).toBeChecked();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 8: Kesediaan mengikuti survei/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('radio', { name: /^Tidak bersedia$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 9: Tidak bersedia mengikuti survei/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('radio', { name: /^Tidak$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 26: STATUS/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('radio', { name: /^Lengkap$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 27: KETERANGAN/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Masukkan keterangan tambahan/i), {
+      target: { value: 'Dilanjutkan dari draf tersimpan' },
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Tidak perlu tindak lanjut NS/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Simpan Form Konfirmasi/i }));
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith(
+        'cxt_draft_gangguan',
+        expect.objectContaining({
+          serviceType: 'keluhan',
+          callOutcome: 'tersambung',
+          conformityStatus: 'sesuai',
+          callStatus: 'completed',
+          agentNotes: 'Dilanjutkan dari draf tersimpan',
+          formAnswers: expect.objectContaining({
+            greetingStatus: 'Benar',
+            kondisiInternet: 'Normal',
+            bersediaSurvei: 'Tidak bersedia',
+            bersediaDihubungiLain: 'Tidak',
+            statusKelengkapan: 'Lengkap',
+          }),
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(
+        localStorage.getItem('eskal_cx_form_draft_v1:cxt_draft_gangguan:keluhan:connected'),
+      ).toBeNull();
+    });
+  }, 15000);
 });

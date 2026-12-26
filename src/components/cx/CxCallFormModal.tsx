@@ -173,6 +173,7 @@ export function CxCallFormModal({
 
           {serviceType === 'new_activation' ? (
             <CxAktivasiWizardForm
+              key={`${ticket.id}:new_activation:${connectionBranch}`}
               ticket={ticket}
               columns={columns}
               connectionBranch={connectionBranch}
@@ -184,6 +185,7 @@ export function CxCallFormModal({
             />
           ) : (
             <CxGangguanWizardForm
+              key={`${ticket.id}:keluhan:${connectionBranch}`}
               ticket={ticket}
               columns={columns}
               connectionBranch={connectionBranch}

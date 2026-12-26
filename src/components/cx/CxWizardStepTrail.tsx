@@ -1,4 +1,5 @@
-import { CheckCircle2, ChevronRight } from 'lucide-react';
+import { CheckCircle2, ChevronRight, RotateCcw, Save } from 'lucide-react';
+import { formatCxDraftTime } from '../../utils/cxFormDraft';
 
 export interface CxWizardStepTrailItem {
   id: string;
@@ -9,6 +10,8 @@ interface CxWizardStepTrailProps {
   steps: CxWizardStepTrailItem[];
   currentStepId: string;
   onSelectStep: (stepId: string) => void;
+  draftSavedAt?: string | null;
+  onResetDraft?: () => void;
 }
 
 export function formatWizardStepShortLabel(rawTitle: string): string {
@@ -19,12 +22,15 @@ export function CxWizardStepTrail({
   steps,
   currentStepId,
   onSelectStep,
+  draftSavedAt,
+  onResetDraft,
 }: CxWizardStepTrailProps) {
   if (steps.length === 0) return null;
   const activeIdx = Math.max(
     0,
     steps.findIndex((s) => s.id === currentStepId),
   );
+  const draftTimeLabel = formatCxDraftTime(draftSavedAt);
 
   return (
     <nav
@@ -32,10 +38,31 @@ export function CxWizardStepTrail({
       className="rounded-xl border border-border bg-slate-50/80 px-3.5 py-2.5"
     >
       <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <span className="font-semibold text-slate-600">Jejak Slide Form</span>
-        <span className="rounded-full bg-white px-2 py-0.5 font-semibold text-primary ring-1 ring-border">
-          Slide {activeIdx + 1} dari {steps.length}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-slate-600">Jejak Slide Form</span>
+          {draftSavedAt ? (
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+              <Save className="h-2.5 w-2.5" aria-hidden="true" />
+              <span>Draf tersimpan{draftTimeLabel ? ` ${draftTimeLabel}` : ''}</span>
+            </span>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2">
+          {draftSavedAt && onResetDraft ? (
+            <button
+              type="button"
+              onClick={onResetDraft}
+              title="Hapus draf tersimpan dan ulangi pengisian dari awal"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-text-secondary transition-colors hover:bg-slate-200/70 hover:text-danger"
+            >
+              <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+              <span>Reset Draf</span>
+            </button>
+          ) : null}
+          <span className="rounded-full bg-white px-2 py-0.5 font-semibold text-primary ring-1 ring-border">
+            Slide {activeIdx + 1} dari {steps.length}
+          </span>
+        </div>
       </div>
       <ol className="flex flex-wrap items-center gap-1.5">
         {steps.map((step, idx) => {

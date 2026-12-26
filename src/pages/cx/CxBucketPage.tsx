@@ -31,6 +31,7 @@ import {
   extractBucketTicketSnippet,
   formatCxUploadDateLabel,
 } from '../../utils/cxLabels';
+import { hasCxFormDraftForTicket } from '../../utils/cxFormDraft';
 import { formatDateTime, formatNumber } from '../../utils/formatters';
 
 const STATUS_DOT_CLASS: Record<CxCallStatus, string> = {
@@ -365,6 +366,7 @@ export function CxBucketPage() {
               const savedDisconnected = Boolean(
                 t.formSubmittedAt && t.callOutcome && t.callOutcome !== 'tersambung',
               );
+              const hasDraft = hasCxFormDraftForTicket(t.id);
               const rowOrder = (page - 1) * 20 + idx + 1;
               return (
                 <div key={t.id} className="space-y-3 p-3.5">
@@ -443,6 +445,12 @@ export function CxBucketPage() {
                     </span>
                   </div>
 
+                  {hasDraft ? (
+                    <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                      Draf Form Tersimpan
+                    </span>
+                  ) : null}
+
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
@@ -497,6 +505,7 @@ export function CxBucketPage() {
                   const savedDisconnected = Boolean(
                     t.formSubmittedAt && t.callOutcome && t.callOutcome !== 'tersambung',
                   );
+                  const hasDraft = hasCxFormDraftForTicket(t.id);
                   const rowOrder = (page - 1) * 20 + idx + 1;
                   return (
                     <tr
@@ -580,6 +589,11 @@ export function CxBucketPage() {
                           />
                           <span>{CX_CALL_STATUS_META[t.callStatus].label}</span>
                         </span>
+                        {hasDraft ? (
+                          <span className="mt-1 inline-block rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                            Draf Tersimpan
+                          </span>
+                        ) : null}
                         {t.formSubmittedAt && t.callOutcome ? (
                           <p className="mt-1 text-[11px] text-text-secondary">
                             {CX_CALL_OUTCOME_LABELS[t.callOutcome]}

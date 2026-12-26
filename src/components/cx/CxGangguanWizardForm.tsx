@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { useCxWizardDraft } from '../../hooks/useCxWizardDraft';
 import { apiClient, ApiClientError } from '../../services/api/apiClient';
 import type {
   CxCallOutcome,
@@ -148,48 +149,36 @@ export function CxGangguanWizardForm({
   const callStatusId = useId();
   const callbackId = useId();
 
-  const [answers, setAnswers] = useState<CxGangguanFormAnswers>(() =>
-    buildInitialGangguanAnswers(ticket, columns, user?.name ?? '', connectionBranch),
-  );
-  const [currentSection, setCurrentSection] = useState<GangguanSectionId>(() =>
-    getStartGangguanSectionId(connectionBranch),
-  );
-  const [showRespondentEditor, setShowRespondentEditor] = useState<boolean>(false);
-  const [disconnectedOutcome, setDisconnectedOutcome] =
-    useState<Exclude<CxCallOutcome, 'tersambung'>>('tidak_diangkat');
-  const [callStatus, setCallStatus] = useState<CxCallStatus>('completed');
-  const [callbackAt, setCallbackAt] = useState('');
+  const {
+    answers,
+    setAnswers,
+    currentSection,
+    setCurrentSection,
+    showRespondentEditor,
+    setShowRespondentEditor,
+    disconnectedOutcome,
+    setDisconnectedOutcome,
+    callStatus,
+    setCallStatus,
+    callbackAt,
+    setCallbackAt,
+    draftSavedAt,
+    resetDraft,
+    clearDraftOnSubmit,
+  } = useCxWizardDraft<GangguanSectionId>({
+    ticket,
+    columns,
+    agentName: user?.name ?? '',
+    serviceType: 'keluhan',
+    connectionBranch,
+    canEdit,
+    buildInitialAnswers: buildInitialGangguanAnswers,
+    getStartSection: getStartGangguanSectionId,
+    buildPath: buildGangguanPath,
+    validateSection1: (a) => validateGangguanSection('sec_1', a),
+  });
   const [stepError, setStepError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    const initialAnswers = buildInitialGangguanAnswers(
-      ticket,
-      columns,
-      user?.name ?? '',
-      connectionBranch,
-    );
-    setAnswers(initialAnswers);
-    setCurrentSection(getStartGangguanSectionId(connectionBranch));
-    setShowRespondentEditor(Boolean(validateGangguanSection('sec_1', initialAnswers)));
-    setDisconnectedOutcome(
-      ticket.callOutcome && ticket.callOutcome !== 'tersambung'
-        ? ticket.callOutcome
-        : 'tidak_diangkat',
-    );
-    setCallStatus(
-      ticket.formSubmittedAt &&
-        (connectionBranch === 'connected'
-          ? ticket.callOutcome === 'tersambung'
-          : ticket.callOutcome !== 'tersambung')
-        ? ticket.callStatus
-        : connectionBranch === 'disconnected'
-          ? 'disconnected'
-          : 'completed',
-    );
-    setCallbackAt(ticket.callbackAt ?? '');
-    setStepError(null);
-  }, [ticket, columns, user?.name, connectionBranch]);
 
   const path = buildGangguanPath(connectionBranch, answers);
   const currentIdx = Math.max(0, path.indexOf(currentSection));
@@ -281,6 +270,7 @@ export function CxGangguanWizardForm({
 
     try {
       const res = await apiClient.cxSubmitTicketForm(ticket.id, payload);
+      clearDraftOnSubmit();
       showToast({
         title: ticket.formSubmittedAt
           ? 'Form konfirmasi Gangguan diperbarui'
@@ -494,6 +484,15 @@ export function CxGangguanWizardForm({
             setStepError(null);
             setCurrentSection(stepId as GangguanSectionId);
           }}
+          draftSavedAt={canEdit ? draftSavedAt : null}
+          onResetDraft={
+            canEdit
+              ? () => {
+                  setStepError(null);
+                  resetDraft();
+                }
+              : undefined
+          }
         />
 
         {/* Active Section Body (Sections 3..27) */}

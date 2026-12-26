@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { useCxWizardDraft } from '../../hooks/useCxWizardDraft';
 import { apiClient, ApiClientError } from '../../services/api/apiClient';
 import type {
   CxCallOutcome,
@@ -153,55 +154,36 @@ export function CxAktivasiWizardForm({
   const callStatusId = useId();
   const callbackId = useId();
 
-  const [answers, setAnswers] = useState<CxGangguanFormAnswers>(() =>
-    buildInitialAktivasiAnswers(ticket, columns, user?.name ?? '', connectionBranch),
-  );
-  const [currentSection, setCurrentSection] = useState<AktivasiSectionId>(() =>
-    getStartAktivasiSectionId(connectionBranch),
-  );
-  const [showRespondentEditor, setShowRespondentEditor] = useState<boolean>(() =>
-    Boolean(
-      validateAktivasiSection(
-        'sec_1',
-        buildInitialAktivasiAnswers(ticket, columns, user?.name ?? '', connectionBranch),
-      ),
-    ),
-  );
-  const [disconnectedOutcome, setDisconnectedOutcome] =
-    useState<Exclude<CxCallOutcome, 'tersambung'>>('tidak_diangkat');
-  const [callStatus, setCallStatus] = useState<CxCallStatus>('completed');
-  const [callbackAt, setCallbackAt] = useState('');
+  const {
+    answers,
+    setAnswers,
+    currentSection,
+    setCurrentSection,
+    showRespondentEditor,
+    setShowRespondentEditor,
+    disconnectedOutcome,
+    setDisconnectedOutcome,
+    callStatus,
+    setCallStatus,
+    callbackAt,
+    setCallbackAt,
+    draftSavedAt,
+    resetDraft,
+    clearDraftOnSubmit,
+  } = useCxWizardDraft<AktivasiSectionId>({
+    ticket,
+    columns,
+    agentName: user?.name ?? '',
+    serviceType: 'new_activation',
+    connectionBranch,
+    canEdit,
+    buildInitialAnswers: buildInitialAktivasiAnswers,
+    getStartSection: getStartAktivasiSectionId,
+    buildPath: buildAktivasiPath,
+    validateSection1: (a) => validateAktivasiSection('sec_1', a),
+  });
   const [stepError, setStepError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    const initialAnswers = buildInitialAktivasiAnswers(
-      ticket,
-      columns,
-      user?.name ?? '',
-      connectionBranch,
-    );
-    setAnswers(initialAnswers);
-    setCurrentSection(getStartAktivasiSectionId(connectionBranch));
-    setShowRespondentEditor(Boolean(validateAktivasiSection('sec_1', initialAnswers)));
-    setDisconnectedOutcome(
-      ticket.callOutcome && ticket.callOutcome !== 'tersambung'
-        ? ticket.callOutcome
-        : 'tidak_diangkat',
-    );
-    setCallStatus(
-      ticket.formSubmittedAt &&
-        (connectionBranch === 'connected'
-          ? ticket.callOutcome === 'tersambung'
-          : ticket.callOutcome !== 'tersambung')
-        ? ticket.callStatus
-        : connectionBranch === 'disconnected'
-          ? 'disconnected'
-          : 'completed',
-    );
-    setCallbackAt(ticket.callbackAt ?? '');
-    setStepError(null);
-  }, [ticket, columns, user?.name, connectionBranch]);
 
   const path = buildAktivasiPath(connectionBranch, answers);
   const currentIdx = Math.max(0, path.indexOf(currentSection));
@@ -293,6 +275,7 @@ export function CxAktivasiWizardForm({
 
     try {
       const res = await apiClient.cxSubmitTicketForm(ticket.id, payload);
+      clearDraftOnSubmit();
       showToast({
         title: ticket.formSubmittedAt
           ? 'Form konfirmasi Aktivasi diperbarui'
@@ -502,6 +485,15 @@ export function CxAktivasiWizardForm({
             setStepError(null);
             setCurrentSection(stepId as AktivasiSectionId);
           }}
+          draftSavedAt={canEdit ? draftSavedAt : null}
+          onResetDraft={
+            canEdit
+              ? () => {
+                  setStepError(null);
+                  resetDraft();
+                }
+              : undefined
+          }
         />
 
         {/* Active Section Body (Sections 3..18 per aktivasi.drawio) */}
