@@ -282,8 +282,16 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     fireEvent.change(screen.getByLabelText(/^SBU \*/i), {
       target: { value: 'Jawa Tengah' },
     });
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 14: Status Survei/i)).toBeInTheDocument();
+    });
     fireEvent.change(screen.getByLabelText(/Penyebab Tidak Terhubung/i), {
       target: { value: 'sibuk' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 15: Keterangan & Tindak Lanjut NS/i)).toBeInTheDocument();
     });
     fireEvent.change(screen.getByLabelText(/Masukkan keterangan tambahan/i), {
       target: { value: 'Kirim WA dulu, call ulang 1 jam lagi' },
@@ -357,7 +365,7 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/Bagian 17: Status Survei/i)).toBeInTheDocument();
+      expect(screen.getByText(/Bagian 14: Status Survei/i)).toBeInTheDocument();
     });
     fireEvent.click(screen.getByRole('radio', { name: /^Tidak lengkap$/i }));
     fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
@@ -1709,30 +1717,15 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
     // sec_13 Download MyICON+ -> Sudah -> Penggunaan MyICON+
+    // After sec_12, Aktivasi routes directly to CSAT & NPS (sec_13) without MyICON+ sections
     await waitFor(() => {
-      expect(screen.getByText(/Bagian 13: Download MyICON\+/i)).toBeInTheDocument();
+      expect(screen.getByText(/Bagian 13: CSAT dan NPS/i)).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole('radio', { name: /^Sudah$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+    expect(screen.queryByText(/sudah mengunduh aplikasi MyICON\+/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/pernah menggunakan aplikasi MyICON\+/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/menghubungkan akun/i)).not.toBeInTheDocument();
 
-    // sec_14 Penggunaan MyICON+ -> Sudah -> Hubungkan Akun MyICON+
-    fireEvent.click(screen.getByRole('radio', { name: /^Sudah$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
-
-    // sec_14c Hubungkan Akun MyICON+ -> Sudah -> Informasi akun belum terhubung
-    fireEvent.click(screen.getByRole('radio', { name: /^Sudah$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
-
-    // sec_14d Informasi akun -> Ya -> Informasi ditindaklanjuti NS
-    fireEvent.click(screen.getByRole('radio', { name: /^Ya$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText(/Bagian 14e: Informasi Akan Ditindaklanjuti NS/i)).toBeInTheDocument();
-    });
-    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
-
-    // sec_15 CSAT & NPS
+    // sec_13 CSAT & NPS
     fireEvent.click(screen.getByRole('button', { name: /^CSAT 4$/i }));
     fireEvent.click(screen.getByRole('button', { name: /^NPS 10$/i }));
     fireEvent.change(
@@ -1741,19 +1734,17 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
-    // sec_16 Status Hubungkan Akun MyICON+
-    fireEvent.click(
-      screen.getByRole('radio', {
-        name: /Tidak dipandu \/ Hanya edukasi cara pemakaian MyICON\+/i,
-      }),
-    );
-    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
-
-    // sec_17 STATUS
+    // sec_14 STATUS
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 14: Status Survei/i)).toBeInTheDocument();
+    });
     fireEvent.click(screen.getByRole('radio', { name: /^Lengkap$/i }));
     fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
 
-    // sec_18 KETERANGAN & Submit
+    // sec_15 KETERANGAN & Submit
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 15: Keterangan & Tindak Lanjut NS/i)).toBeInTheDocument();
+    });
     fireEvent.change(screen.getByLabelText(/Masukkan keterangan tambahan/i), {
       target: { value: 'Aktivasi berjalan sesuai harapan' },
     });
@@ -1779,11 +1770,8 @@ describe('Customer Experience (CX) Frontend Flows', () => {
             mediaPendaftaran: 'PLN Mobile',
             realisasiPemasangan: '1 - 3 hari',
             kecepatanSesuaiPaket: 'Ya',
-            hubungkanAkunMyIcon: 'Sudah',
-            namaAkunSesuaiDidaftarkan: 'Ya',
             csatScore: 4,
             npsScore: 10,
-            statusHubungkanAkun: 'Tidak dipandu / Hanya edukasi cara pemakaian MyICON+',
             statusKelengkapan: 'Lengkap',
           }),
         }),

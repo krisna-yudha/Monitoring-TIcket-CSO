@@ -818,14 +818,9 @@ const AKTIVASI_GFORM_EXPORT_HEADERS = [
   'Apakah petugas yang datang menggunakan seragam dan atribut perlindungan diri?',
   'Apakah kecepatan internet yang didapatkan sesuai dengan paket yang dipilih?',
   'Apakah Bapak/ibu pernah menghubungi Contact Center ICONNET',
-  'Apakah Bapak/Ibu sudah mengunduh aplikasi MyICON+ ?',
-  'Apakah Bapak/Ibu sudah pernah menggunakan aplikasi MyICON+?',
-  'Apakah Bapak/Ibu sudah menghubungkan akun pada aplikasi MyICON+?',
-  'Apakah nama pelanggan yang tertera pada akun terhubung sesuai dengan nama yang didaftarkan?',
   'CSAT (Skala 1-4)',
   'NPS (Skala 1-10)',
   'Saran untuk meningkatkan layanan ICONNET',
-  'Setelah diberikan panduan, apakah pelanggan berhasil menghubungkan akun?',
   'Apakah survei ini lengkap?',
   'Masukkan keterangan tambahan',
   'Apakah memerlukan tindak lanjut Negative Solver?',
@@ -843,8 +838,6 @@ const AKTIVASI_EXTRA_UNIFIED_HEADERS = [
   'Apakah petugas melakukan pemasangan perangkat dengan rapi?',
   'Apakah kecepatan internet yang didapatkan sesuai dengan paket yang dipilih?',
   'Apakah Bapak/ibu pernah menghubungi Contact Center ICONNET',
-  'Apakah Bapak/Ibu sudah menghubungkan akun pada aplikasi MyICON+?',
-  'Apakah nama pelanggan yang tertera pada akun terhubung sesuai dengan nama yang didaftarkan?',
 ] as const;
 
 const SYSTEM_SUMMARY_HEADERS = [
@@ -1021,14 +1014,9 @@ function buildAktivasiGformValues(
     ans.petugasPakaiSeragamApd ?? '',
     ans.kecepatanSesuaiPaket ?? '',
     ans.pernahHubungiCc ?? '',
-    ans.downloadMyIcon ?? '',
-    ans.penggunaanMyIcon ?? '',
-    ans.hubungkanAkunMyIcon ?? '',
-    ans.namaAkunSesuaiDidaftarkan ?? '',
     ans.csatScore !== undefined ? String(ans.csatScore) : '',
     ans.npsScore !== undefined ? String(ans.npsScore) : '',
     ans.saranIconnet ?? '',
-    ans.statusHubungkanAkun ?? '',
     ans.statusKelengkapan ?? '',
     ans.keteranganTambahan ?? ticket.agentNotes ?? '',
     (ans.tindakLanjutNs ?? []).join('; '),
@@ -1053,8 +1041,6 @@ function buildAktivasiExtraUnifiedValues(ticket: CxTicketRecord): string[] {
     ans.pemasanganPerangkatRapi ?? '',
     ans.kecepatanSesuaiPaket ?? '',
     ans.pernahHubungiCc ?? '',
-    ans.hubungkanAkunMyIcon ?? '',
-    ans.namaAkunSesuaiDidaftarkan ?? '',
   ];
 }
 

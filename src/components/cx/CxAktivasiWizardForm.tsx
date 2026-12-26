@@ -62,11 +62,6 @@ const DISCONNECTED_OUTCOMES: Exclude<CxCallOutcome, 'tersambung'>[] = [
   'minta_callback',
 ];
 
-const SECTION_LABEL_MAP: Partial<Record<AktivasiSectionId, string>> = {
-  sec_14b1: 'Bagian 14b-1',
-  sec_14b2: 'Bagian 14b-2',
-};
-
 interface RadioOptionItem<T extends string> {
   value: T;
   label: string;
@@ -206,7 +201,7 @@ export function CxAktivasiWizardForm({
 
   const path = buildAktivasiPath(connectionBranch, answers);
   const currentIdx = Math.max(0, path.indexOf(currentSection));
-  const isFinalStep = currentSection === 'sec_18';
+  const isFinalStep = currentSection === 'sec_15';
   const nextSection = getNextAktivasiSectionId(currentSection, answers);
 
   const updateAnswer = <K extends keyof CxGangguanFormAnswers>(
@@ -277,7 +272,7 @@ export function CxAktivasiWizardForm({
       setStepError(sec1Err);
       return;
     }
-    const finalErr = validateAktivasiSection('sec_18', answers);
+    const finalErr = validateAktivasiSection('sec_15', answers);
     if (finalErr) {
       setStepError(finalErr);
       return;
@@ -317,8 +312,6 @@ export function CxAktivasiWizardForm({
   const displayCso = answers.namaOnlineCso?.trim() || '<Nama CSO>';
   const displayPelanggan = answers.namaPelanggan?.trim() || '<Nama Pelanggan>';
   const sec1Invalid = Boolean(validateAktivasiSection('sec_1', answers));
-  const sectionLabel =
-    SECTION_LABEL_MAP[currentSection] ?? currentSection.replace('sec_', 'Bagian ');
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-1 flex-col justify-between overflow-y-auto p-5">
@@ -353,9 +346,7 @@ export function CxAktivasiWizardForm({
                     : 'Form Tidak Terhubung — Aktivasi'}
                 </p>
                 <p className="truncate text-[11px] text-text-secondary">
-                  <span>
-                    {sectionLabel}: {AKTIVASI_SECTION_TITLES[currentSection]}
-                  </span>
+                  <span>{AKTIVASI_SECTION_TITLES[currentSection]}</span>
                   {answers.sbu ? (
                     <>
                       {' • SBU: '}
@@ -826,155 +817,6 @@ export function CxAktivasiWizardForm({
           ) : null}
 
           {currentSection === 'sec_13' ? (
-            <AktivasiRadioGroup
-              name="downloadMyIcon"
-              legend="Apakah Bapak/Ibu sudah mengunduh aplikasi MyICON+ ? *"
-              value={answers.downloadMyIcon}
-              disabled={!canEdit}
-              options={[
-                { value: 'Sudah', label: 'Sudah', nextHint: 'Penggunaan MyICON+' },
-                { value: 'Belum', label: 'Belum', nextHint: 'Panduan Unduh & Hubungkan' },
-                { value: 'Tidak tahu', label: 'Tidak tahu', nextHint: 'Panduan Unduh & Hubungkan' },
-                { value: 'Tidak terjawab', label: 'Tidak terjawab', nextHint: 'CSAT dan NPS' },
-              ]}
-              onChange={(v) => updateAnswer('downloadMyIcon', v)}
-            />
-          ) : null}
-
-          {currentSection === 'sec_14' ? (
-            <AktivasiRadioGroup
-              name="penggunaanMyIcon"
-              legend="Apakah Bapak/Ibu sudah pernah menggunakan aplikasi MyICON+? *"
-              value={answers.penggunaanMyIcon}
-              disabled={!canEdit}
-              options={[
-                { value: 'Sudah', label: 'Sudah', nextHint: 'Hubungkan Akun MyICON+' },
-                { value: 'Belum', label: 'Belum', nextHint: 'Panduan Penggunaan MyICON+' },
-                {
-                  value: 'Tidak tahu',
-                  label: 'Tidak tahu',
-                  nextHint: 'Panduan Penggunaan MyICON+',
-                },
-                { value: 'Tidak terjawab', label: 'Tidak terjawab', nextHint: 'CSAT dan NPS' },
-              ]}
-              onChange={(v) => updateAnswer('penggunaanMyIcon', v)}
-            />
-          ) : null}
-
-          {currentSection === 'sec_14b1' ? (
-            <div className="space-y-3 rounded-lg border border-blue-200 bg-blue-50/70 p-4 text-xs leading-relaxed text-slate-800">
-              <p className="font-bold text-blue-900">
-                Panduan Mengunduh dan Menghubungkan Akun MyICON+
-              </p>
-              <p>
-                MyICON+ adalah aplikasi berbasis mobile untuk memudahkan pelanggan ICONNET dalam
-                memperoleh informasi produk, promo, billing serta pelaporan kendala. Saat ini saya
-                akan memandu Bapak/Ibu dalam mengunduh dan menghubungkan akun pada aplikasi MyICON+,
-                mohon kesediaan Bapak/Ibu untuk mencoba saat telepon ini masih terhubung.
-              </p>
-              <ol className="list-decimal space-y-1.5 pl-4">
-                <li>
-                  Bapak/Ibu dapat membuka aplikasi <em>playstore/appstore</em> yang tersedia di{' '}
-                  <em>handphone</em>.
-                </li>
-                <li>Masuk ke kolom pencarian dan mencari aplikasi MyICON+.</li>
-                <li>Klik Unduh/download kemudian tunggu hingga proses unduh selesai.</li>
-                <li>Buka aplikasi MyICON+.</li>
-                <li>
-                  Login akun: Android pilih akun Google (atau buat baru); iOS pilih Apple atau
-                  Google.
-                </li>
-                <li>Masuk ke halaman utama MyICON+.</li>
-                <li>
-                  Pada sisi kiri atas klik <strong>Hubungkan akun</strong> dan pilih melalui Nomor
-                  telepon Whatsapp atau Email yang terdaftar ICONNET.
-                </li>
-                <li>Cek kode OTP yang dikirimkan melalui Whatsapp/Email.</li>
-                <li>Ketik kode OTP yang diterima pada aplikasi MyICON+.</li>
-                <li>Akun telah berhasil terhubung dengan ID pelanggan ICONNET Bapak/Ibu.</li>
-              </ol>
-              <p className="font-medium text-blue-900">
-                Terima kasih telah bersedia mengunduh aplikasi MyICON+. Agar Semua makin mudah,
-                selalu gunakan aplikasi MyICON+.
-              </p>
-            </div>
-          ) : null}
-
-          {currentSection === 'sec_14c' ? (
-            <AktivasiRadioGroup
-              name="hubungkanAkunMyIcon"
-              legend="Apakah Bapak/Ibu sudah menghubungkan akun pada aplikasi MyICON+? *"
-              value={answers.hubungkanAkunMyIcon}
-              disabled={!canEdit}
-              options={[
-                { value: 'Sudah', label: 'Sudah', nextHint: 'Cek Nama Akun Terhubung' },
-                { value: 'Belum', label: 'Belum', nextHint: 'Panduan Penggunaan MyICON+' },
-                {
-                  value: 'Tidak tahu',
-                  label: 'Tidak tahu',
-                  nextHint: 'Panduan Penggunaan MyICON+',
-                },
-                { value: 'Tidak terjawab', label: 'Tidak terjawab', nextHint: 'CSAT dan NPS' },
-              ]}
-              onChange={(v) => updateAnswer('hubungkanAkunMyIcon', v)}
-            />
-          ) : null}
-
-          {currentSection === 'sec_14d' ? (
-            <AktivasiRadioGroup
-              name="namaAkunSesuaiDidaftarkan"
-              legend="Pada data kami, saat ini untuk akun Bapak/Ibu belum terhubung, Apakah nama pelanggan yang tertera pada akun terhubung sesuai dengan nama yang didaftarkan? *"
-              value={answers.namaAkunSesuaiDidaftarkan}
-              disabled={!canEdit}
-              options={[
-                { value: 'Ya', label: 'Ya', nextHint: 'Info Tindak Lanjut NS' },
-                { value: 'Tidak', label: 'Tidak', nextHint: 'Panduan Penggunaan MyICON+' },
-                { value: 'Tidak terjawab', label: 'Tidak terjawab', nextHint: 'CSAT dan NPS' },
-              ]}
-              onChange={(v) => updateAnswer('namaAkunSesuaiDidaftarkan', v)}
-            />
-          ) : null}
-
-          {currentSection === 'sec_14e' ? (
-            <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/70 p-4 text-xs leading-relaxed text-slate-800">
-              <p className="font-bold text-amber-900">Informasi Akan Ditindaklanjuti NS</p>
-              <p>
-                Mohon kesediaannya untuk menyimpan hasil tangkapan layar halaman utama aplikasi
-                MyICON+ dan nantinya akan ada tim kami yang menghubungi Bapak/Ibu melalui Whatsapp.
-              </p>
-            </div>
-          ) : null}
-
-          {currentSection === 'sec_14b2' ? (
-            <div className="space-y-3 rounded-lg border border-blue-200 bg-blue-50/70 p-4 text-xs leading-relaxed text-slate-800">
-              <p className="font-bold text-blue-900">Panduan Menggunakan Aplikasi MyICON+</p>
-              <p>
-                Saat ini saya akan memandu Bapak/Ibu dalam menggunakan akun pada aplikasi MyICON+,
-                mohon kesediaan Bapak/Ibu untuk mencoba saat telepon ini masih terhubung.
-              </p>
-              <ol className="list-decimal space-y-1.5 pl-4">
-                <li>Buka aplikasi MyICON+ pada handphone Bapak/Ibu.</li>
-                <li>
-                  Pastikan sudah login menggunakan akun Google/Apple untuk masuk ke halaman utama.
-                </li>
-                <li>
-                  Pada sisi kiri atas klik <strong>Hubungkan akun</strong> dan pilih melalui Nomor
-                  telepon Whatsapp atau Email yang terdaftar ICONNET.
-                </li>
-                <li>Cek kode OTP yang dikirimkan melalui Whatsapp/Email.</li>
-                <li>Ketik kode OTP yang diterima pada aplikasi MyICON+.</li>
-                <li>Akun telah berhasil terhubung dengan ID pelanggan ICONNET Bapak/Ibu.</li>
-              </ol>
-              <p>
-                Selanjutnya Bapak/Ibu dapat menikmati beberapa fitur MyICON+ seperti layanan
-                informasi produk, promo, tagihan dan pembuatan laporan. Terima kasih telah bersedia
-                menghubungkan akun pada MyICON+. Agar Semua makin mudah, selalu gunakan aplikasi
-                MyICON+.
-              </p>
-            </div>
-          ) : null}
-
-          {currentSection === 'sec_15' ? (
             <div className="space-y-4">
               <div>
                 <p className="mb-1.5 text-xs font-semibold text-text-primary">
@@ -1044,14 +886,14 @@ export function CxAktivasiWizardForm({
 
               <div>
                 <label
-                  htmlFor="akt-sec15-saran"
+                  htmlFor="akt-sec13-saran"
                   className="mb-1 block text-xs font-semibold text-text-primary"
                 >
                   Bapak /Ibu ({displayPelanggan}) Silakan memberikan saran untuk meningkatkan layanan
                   ICONNET *
                 </label>
                 <textarea
-                  id="akt-sec15-saran"
+                  id="akt-sec13-saran"
                   rows={2}
                   disabled={!canEdit}
                   value={answers.saranIconnet ?? ''}
@@ -1063,77 +905,52 @@ export function CxAktivasiWizardForm({
             </div>
           ) : null}
 
-          {currentSection === 'sec_16' ? (
-            <AktivasiRadioGroup
-              name="statusHubungkanAkun"
-              legend="Setelah diberikan panduan, apakah pelanggan berhasil menghubungkan akun? *"
-              value={answers.statusHubungkanAkun}
-              disabled={!canEdit}
-              options={[
-                { value: 'Berhasil', label: 'Berhasil' },
-                { value: 'Tidak berhasil', label: 'Tidak berhasil' },
-                {
-                  value: 'Tidak dipandu / Hanya edukasi cara pemakaian MyICON+',
-                  label: 'Tidak dipandu / Hanya edukasi cara pemakaian MyICON+',
-                },
-                { value: 'Tidak terjawab', label: 'Tidak terjawab' },
-              ]}
-              onChange={(v) => updateAnswer('statusHubungkanAkun', v)}
-            />
-          ) : null}
-
-          {currentSection === 'sec_17' ? (
-            <AktivasiRadioGroup
-              name="statusKelengkapan"
-              legend="Apakah survei ini lengkap? *"
-              value={answers.statusKelengkapan}
-              disabled={!canEdit}
-              options={[
-                { value: 'Lengkap', label: 'Lengkap' },
-                { value: 'Tidak lengkap', label: 'Tidak lengkap' },
-              ]}
-              onChange={(v) => updateAnswer('statusKelengkapan', v)}
-            />
-          ) : null}
-
-          {currentSection === 'sec_18' ? (
+          {currentSection === 'sec_14' ? (
             <div className="space-y-4">
               {connectionBranch === 'disconnected' ? (
-                <div className="grid grid-cols-1 gap-3 rounded-lg border border-amber-200 bg-amber-50/50 p-3 sm:grid-cols-2">
-                  <div>
-                    <label
-                      htmlFor={disconnectedOutcomeId}
-                      className="mb-1 block text-xs font-semibold text-slate-700"
-                    >
-                      Penyebab Tidak Terhubung *
-                    </label>
-                    <select
-                      id={disconnectedOutcomeId}
-                      disabled={!canEdit}
-                      value={disconnectedOutcome}
-                      onChange={(e) =>
-                        setDisconnectedOutcome(
-                          e.target.value as Exclude<CxCallOutcome, 'tersambung'>,
-                        )
-                      }
-                      className="h-9.5 w-full rounded-lg border border-border bg-white px-2.5 text-xs text-text-primary focus:border-primary focus:outline-hidden disabled:bg-slate-100"
-                    >
-                      {DISCONNECTED_OUTCOMES.map((val) => (
-                        <option key={val} value={val}>
-                          {CX_CALL_OUTCOME_LABELS[val]}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="flex flex-col justify-center text-xs">
-                    <span className="text-[11px] font-medium text-slate-600">Status Survei</span>
-                    <span className="mt-0.5 font-semibold text-amber-900">
-                      Tidak lengkap (Otomatis)
-                    </span>
-                  </div>
+                <div>
+                  <label
+                    htmlFor={disconnectedOutcomeId}
+                    className="mb-1 block text-xs font-semibold text-slate-700"
+                  >
+                    Penyebab Tidak Terhubung *
+                  </label>
+                  <select
+                    id={disconnectedOutcomeId}
+                    disabled={!canEdit}
+                    value={disconnectedOutcome}
+                    onChange={(e) =>
+                      setDisconnectedOutcome(
+                        e.target.value as Exclude<CxCallOutcome, 'tersambung'>,
+                      )
+                    }
+                    className="h-9.5 w-full rounded-lg border border-border bg-white px-2.5 text-xs text-text-primary focus:border-primary focus:outline-hidden disabled:bg-slate-100"
+                  >
+                    {DISCONNECTED_OUTCOMES.map((val) => (
+                      <option key={val} value={val}>
+                        {CX_CALL_OUTCOME_LABELS[val]}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               ) : null}
 
+              <AktivasiRadioGroup
+                name="statusKelengkapan"
+                legend="Apakah survei ini lengkap? *"
+                value={answers.statusKelengkapan}
+                disabled={!canEdit}
+                options={[
+                  { value: 'Lengkap', label: 'Lengkap' },
+                  { value: 'Tidak lengkap', label: 'Tidak lengkap' },
+                ]}
+                onChange={(v) => updateAnswer('statusKelengkapan', v)}
+              />
+            </div>
+          ) : null}
+
+          {currentSection === 'sec_15' ? (
+            <div className="space-y-4">
               <div>
                 <label
                   htmlFor="akt-sec18-keterangan"

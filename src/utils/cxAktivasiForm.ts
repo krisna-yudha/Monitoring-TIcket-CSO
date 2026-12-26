@@ -23,7 +23,6 @@ export {
 
 export type AktivasiSectionId =
   | 'sec_1'
-  | 'sec_2'
   | 'sec_3'
   | 'sec_4'
   | 'sec_5'
@@ -36,15 +35,7 @@ export type AktivasiSectionId =
   | 'sec_12'
   | 'sec_13'
   | 'sec_14'
-  | 'sec_14b1'
-  | 'sec_14c'
-  | 'sec_14d'
-  | 'sec_14e'
-  | 'sec_14b2'
-  | 'sec_15'
-  | 'sec_16'
-  | 'sec_17'
-  | 'sec_18';
+  | 'sec_15';
 
 export const AKTIVASI_MEDIA_PENDAFTARAN_OPTIONS = [
   'PLN Mobile',
@@ -63,7 +54,6 @@ export const AKTIVASI_REALISASI_OPTIONS = [
 
 export const AKTIVASI_SECTION_TITLES: Record<AktivasiSectionId, string> = {
   sec_1: 'Bagian 1: Data Responden Aktivasi',
-  sec_2: 'Bagian 2: Berhasil Dihubungi atau Tidak',
   sec_3: 'Bagian 3: Greeting',
   sec_4: 'Bagian 4: Nama Responder Salah',
   sec_5: 'Bagian 5: Tidak Mengetahui Proses Pemasangan',
@@ -74,17 +64,9 @@ export const AKTIVASI_SECTION_TITLES: Record<AktivasiSectionId, string> = {
   sec_10: 'Bagian 10: Kondisi Layanan ICONNET',
   sec_11: 'Bagian 11: Terdapat Kendala',
   sec_12: 'Bagian 12: Pertanyaan Pendaftaran dan Aktivasi',
-  sec_13: 'Bagian 13: Download MyICON+',
-  sec_14: 'Bagian 14: Penggunaan MyICON+',
-  sec_14b1: 'Bagian 14b-1: Panduan Mengunduh & Menghubungkan MyICON+',
-  sec_14c: 'Bagian 14c: Hubungkan Akun MyICON+',
-  sec_14d: 'Bagian 14d: Informasi Akun Belum Terhubung',
-  sec_14e: 'Bagian 14e: Informasi Akan Ditindaklanjuti NS',
-  sec_14b2: 'Bagian 14b-2: Panduan Menggunakan Aplikasi MyICON+',
-  sec_15: 'Bagian 15: CSAT dan NPS',
-  sec_16: 'Bagian 16: Status Hubungkan Akun MyICON+',
-  sec_17: 'Bagian 17: Status Survei',
-  sec_18: 'Bagian 18: Keterangan & Tindak Lanjut NS',
+  sec_13: 'Bagian 13: CSAT dan NPS',
+  sec_14: 'Bagian 14: Status Survei',
+  sec_15: 'Bagian 15: Keterangan & Tindak Lanjut NS',
 };
 
 function createCellReader(ticket: CxTicketRecord, columns: SpreadsheetColumn[]) {
@@ -171,7 +153,7 @@ export function buildInitialAktivasiAnswers(
 export function getStartAktivasiSectionId(
   connectionBranch: 'connected' | 'disconnected',
 ): AktivasiSectionId {
-  return connectionBranch === 'disconnected' ? 'sec_18' : 'sec_3';
+  return connectionBranch === 'disconnected' ? 'sec_14' : 'sec_3';
 }
 
 export function getNextAktivasiSectionId(
@@ -180,68 +162,34 @@ export function getNextAktivasiSectionId(
 ): AktivasiSectionId | null {
   switch (current) {
     case 'sec_1':
-      return answers.berhasilTerhubung === 'Tidak' ? 'sec_17' : 'sec_2';
-    case 'sec_2':
-      return answers.berhasilTerhubung === 'Ya' ? 'sec_3' : 'sec_17';
+      return 'sec_3';
     case 'sec_3':
       return answers.greetingStatus === 'Salah' ? 'sec_4' : 'sec_7';
     case 'sec_4':
       return answers.mengetahuiProses === 'Tidak mengetahui' ? 'sec_5' : 'sec_7';
     case 'sec_5':
-      return answers.bersediaKontakLain === 'Ya' ? 'sec_6' : 'sec_17';
+      return answers.bersediaKontakLain === 'Ya' ? 'sec_6' : 'sec_14';
     case 'sec_6':
-      return 'sec_17';
+      return 'sec_14';
     case 'sec_7':
       return answers.bersediaSurvei === 'Tidak bersedia' ? 'sec_8' : 'sec_10';
     case 'sec_8':
-      return answers.bersediaDihubungiLain === 'Ya' ? 'sec_9' : 'sec_17';
+      return answers.bersediaDihubungiLain === 'Ya' ? 'sec_9' : 'sec_14';
     case 'sec_9':
-      return 'sec_17';
+      return 'sec_14';
     case 'sec_10':
       if (answers.layananBisaDigunakan === 'Bisa') return 'sec_12';
       if (answers.layananBisaDigunakan === 'Bisa namun kendala') return 'sec_11';
-      return 'sec_17';
+      return 'sec_14';
     case 'sec_11':
-      return answers.lanjutSurveiKendala === 'Lanjut survei' ? 'sec_12' : 'sec_17';
+      return answers.lanjutSurveiKendala === 'Lanjut survei' ? 'sec_12' : 'sec_14';
     case 'sec_12':
       return 'sec_13';
     case 'sec_13':
-      if (answers.downloadMyIcon === 'Sudah') return 'sec_14';
-      if (answers.downloadMyIcon === 'Belum' || answers.downloadMyIcon === 'Tidak tahu') {
-        return 'sec_14b1';
-      }
-      return 'sec_15';
+      return 'sec_14';
     case 'sec_14':
-      if (answers.penggunaanMyIcon === 'Sudah') return 'sec_14c';
-      if (answers.penggunaanMyIcon === 'Belum' || answers.penggunaanMyIcon === 'Tidak tahu') {
-        return 'sec_14b2';
-      }
-      return 'sec_15';
-    case 'sec_14b1':
-      return 'sec_15';
-    case 'sec_14c':
-      if (answers.hubungkanAkunMyIcon === 'Sudah') return 'sec_14d';
-      if (
-        answers.hubungkanAkunMyIcon === 'Belum' ||
-        answers.hubungkanAkunMyIcon === 'Tidak tahu'
-      ) {
-        return 'sec_14b2';
-      }
-      return 'sec_15';
-    case 'sec_14d':
-      if (answers.namaAkunSesuaiDidaftarkan === 'Ya') return 'sec_14e';
-      if (answers.namaAkunSesuaiDidaftarkan === 'Tidak') return 'sec_14b2';
-      return 'sec_15';
-    case 'sec_14e':
-    case 'sec_14b2':
       return 'sec_15';
     case 'sec_15':
-      return 'sec_16';
-    case 'sec_16':
-      return 'sec_17';
-    case 'sec_17':
-      return 'sec_18';
-    case 'sec_18':
       return null;
   }
 }
@@ -251,7 +199,7 @@ export function buildAktivasiPath(
   answers: CxGangguanFormAnswers,
 ): AktivasiSectionId[] {
   if (connectionBranch === 'disconnected') {
-    return ['sec_18'];
+    return ['sec_14', 'sec_15'];
   }
   const path: AktivasiSectionId[] = [];
   let cursor: AktivasiSectionId | null = 'sec_3';
@@ -276,8 +224,6 @@ export function validateAktivasiSection(
       if (!answers.sbu?.trim()) return 'Wilayah SBU wajib dipilih.';
       return null;
     }
-    case 'sec_2':
-      return answers.berhasilTerhubung ? null : 'Pilih apakah panggilan berhasil terhubung.';
     case 'sec_3':
       return answers.greetingStatus ? null : 'Pilih hasil konfirmasi Greeting (Benar / Salah).';
     case 'sec_4':
@@ -349,26 +295,6 @@ export function validateAktivasiSection(
       return null;
     }
     case 'sec_13':
-      return answers.downloadMyIcon
-        ? null
-        : 'Pilih apakah pelanggan sudah mengunduh aplikasi MyICON+.';
-    case 'sec_14':
-      return answers.penggunaanMyIcon
-        ? null
-        : 'Pilih apakah pelanggan sudah pernah menggunakan aplikasi MyICON+.';
-    case 'sec_14c':
-      return answers.hubungkanAkunMyIcon
-        ? null
-        : 'Pilih apakah pelanggan sudah menghubungkan akun pada MyICON+.';
-    case 'sec_14d':
-      return answers.namaAkunSesuaiDidaftarkan
-        ? null
-        : 'Pilih kesesuaian nama pelanggan pada akun terhubung.';
-    case 'sec_14b1':
-    case 'sec_14e':
-    case 'sec_14b2':
-      return null;
-    case 'sec_15':
       if (!answers.csatScore || answers.csatScore < 1 || answers.csatScore > 4) {
         return 'Pilih skor kepuasan keseluruhan (CSAT 1–4).';
       }
@@ -379,13 +305,9 @@ export function validateAktivasiSection(
         return 'Isi saran untuk meningkatkan layanan ICONNET (atau ketik "Tidak ada").';
       }
       return null;
-    case 'sec_16':
-      return answers.statusHubungkanAkun
-        ? null
-        : 'Pilih status hubungkan akun MyICON+.';
-    case 'sec_17':
+    case 'sec_14':
       return answers.statusKelengkapan ? null : 'Pilih status kelengkapan survei.';
-    case 'sec_18':
+    case 'sec_15':
       if (!answers.keteranganTambahan?.trim()) {
         return 'Masukkan keterangan tambahan.';
       }
@@ -410,7 +332,7 @@ export function sanitizeAktivasiAnswersForSubmit(
     sbu: answers.sbu?.trim(),
     berhasilTerhubung: connectionBranch === 'disconnected' ? 'Tidak' : 'Ya',
     statusKelengkapan:
-      connectionBranch === 'disconnected' ? 'Tidak lengkap' : answers.statusKelengkapan,
+      answers.statusKelengkapan ?? (connectionBranch === 'disconnected' ? 'Tidak lengkap' : undefined),
     keteranganTambahan: answers.keteranganTambahan?.trim(),
     tindakLanjutNs: answers.tindakLanjutNs?.length ? [...answers.tindakLanjutNs] : undefined,
   };
@@ -445,16 +367,11 @@ export function sanitizeAktivasiAnswersForSubmit(
     cleaned.kecepatanSesuaiPaket = answers.kecepatanSesuaiPaket;
     cleaned.pernahHubungiCc = answers.pernahHubungiCc;
   }
-  if (path.has('sec_13')) cleaned.downloadMyIcon = answers.downloadMyIcon;
-  if (path.has('sec_14')) cleaned.penggunaanMyIcon = answers.penggunaanMyIcon;
-  if (path.has('sec_14c')) cleaned.hubungkanAkunMyIcon = answers.hubungkanAkunMyIcon;
-  if (path.has('sec_14d')) cleaned.namaAkunSesuaiDidaftarkan = answers.namaAkunSesuaiDidaftarkan;
-  if (path.has('sec_15')) {
+  if (path.has('sec_13')) {
     cleaned.csatScore = answers.csatScore;
     cleaned.npsScore = answers.npsScore;
     cleaned.saranIconnet = answers.saranIconnet?.trim();
   }
-  if (path.has('sec_16')) cleaned.statusHubungkanAkun = answers.statusHubungkanAkun;
 
   return cleaned;
 }
@@ -593,14 +510,9 @@ export function extractAktivasiSummaryItems(
   add('Seragam & Atribut APD', answers.petugasPakaiSeragamApd);
   add('Kecepatan Sesuai Paket', answers.kecepatanSesuaiPaket);
   add('Pernah Hubungi Contact Center', answers.pernahHubungiCc);
-  add('Download MyICON+', answers.downloadMyIcon);
-  add('Penggunaan MyICON+', answers.penggunaanMyIcon);
-  add('Hubungkan Akun MyICON+', answers.hubungkanAkunMyIcon);
-  add('Nama Akun Sesuai Pendaftaran', answers.namaAkunSesuaiDidaftarkan);
   if (answers.csatScore !== undefined) add('Skor CSAT (1-4)', `${answers.csatScore}/4`);
   if (answers.npsScore !== undefined) add('Skor NPS (1-10)', `${answers.npsScore}/10`);
   add('Saran Layanan ICONNET', answers.saranIconnet);
-  add('Status Hubungkan Akun MyICON+', answers.statusHubungkanAkun);
   add('Status Survei', answers.statusKelengkapan);
   add('Keterangan Tambahan', answers.keteranganTambahan);
   add('Tindak Lanjut NS', answers.tindakLanjutNs);

@@ -745,14 +745,9 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
         petugasPakaiSeragamApd: 'Ya',
         kecepatanSesuaiPaket: 'Ya',
         pernahHubungiCc: 'Tidak',
-        downloadMyIcon: 'Sudah',
-        penggunaanMyIcon: 'Sudah',
-        hubungkanAkunMyIcon: 'Sudah',
-        namaAkunSesuaiDidaftarkan: 'Ya',
         csatScore: 4,
         npsScore: 10,
         saranIconnet: 'Sudah baik',
-        statusHubungkanAkun: 'Berhasil',
         statusKelengkapan: 'Lengkap',
         keteranganTambahan: 'Aktivasi selesai sesuai form',
         tindakLanjutNs: ['Tidak perlu tindak lanjut NS'],
@@ -785,7 +780,7 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
       },
     };
 
-    // Aktivasi-only CSV uses dedicated Aktivasi GForm headers in exact diagram sequence
+    // Aktivasi-only CSV uses dedicated Aktivasi GForm headers in exact diagram sequence (without MyICON+ columns)
     const aktivasiCsv = buildCxResultsCsv([aktivasiTicket], cols, {
       serviceType: 'new_activation',
     });
@@ -793,6 +788,8 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     expect(aktivasiHeader.startsWith(
       'Timestamp,Nama Online CSO,Nama Pelanggan,No telepon,ID Pelanggan,ID Permohonan,SBU,Apakah berhasil terhubung ?',
     )).toBe(true);
+    expect(aktivasiHeader).not.toContain('MyICON+');
+    expect(aktivasiHeader).not.toContain('menghubungkan akun');
     expect(aktivasiCsv).toContain('PLN Mobile');
     expect(aktivasiCsv).toContain('1 - 3 hari');
     expect(aktivasiCsv).toContain('B260911');
@@ -815,6 +812,9 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     expect(aktSheet?.rowCount).toBe(2);
     expect(aktSheet?.getRow(1).values).toContain('ID Permohonan');
     expect(aktSheet?.getRow(1).values).toContain('Media apa yang digunakan untuk pendaftaran?');
+    expect(aktSheet?.getRow(1).values).not.toContain(
+      'Apakah Bapak/Ibu sudah mengunduh aplikasi MyICON+ ?',
+    );
     expect(aktSheet?.getRow(1).values).not.toContain(
       'Apakah saat ini internet di rumah sudah normal ?',
     );

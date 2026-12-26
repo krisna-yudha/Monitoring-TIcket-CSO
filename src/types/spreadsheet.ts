@@ -280,8 +280,6 @@ export interface CxGangguanFormAnswers {
   ccCepatRespon?: 'Ya' | 'Tidak' | 'Tidak terjawab';
   ccMemberiSolusi?: 'Ya' | 'Tidak' | 'Tidak terjawab';
   icrmSudahHubungkanMyIcon?: 'Sudah' | 'Belum';
-  hubungkanAkunMyIcon?: 'Sudah' | 'Belum' | 'Tidak tahu' | 'Tidak terjawab';
-  namaAkunSesuaiDidaftarkan?: 'Ya' | 'Tidak' | 'Tidak terjawab';
   puasMyIcon?: 'Ya' | 'Tidak' | 'Tidak terjawab';
   fiturBermanfaatMyIcon?: string;
   kendalaMyIcon?: 'Ya' | 'Tidak' | 'Tidak terjawab';
