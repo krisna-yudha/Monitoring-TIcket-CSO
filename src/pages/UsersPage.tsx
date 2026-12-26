@@ -22,17 +22,24 @@ import { apiClient, ApiClientError } from '../services/api/apiClient';
 import type { AuthUser, UserRole } from '../types/spreadsheet';
 
 const DEFAULT_AGENT_SUB_ROLE = 'Agent Customer Experience';
+const DEFAULT_TEAM_LEADER_SUB_ROLE = 'Team Leader Customer Experience';
 
 const ROLE_ACCESS_HINTS: Record<UserRole, string> = {
   cso: 'Masuk ke tampilan pencarian tiket CSO.',
   agent: 'Masuk ke workspace & dashboard Agent Customer Experience.',
+  team_leader: 'Memantau dashboard, aktivasi akun Off-Duty, upload, distribusi & hasil CX.',
   admin: 'Akses penuh dashboard, monitoring CX, dan pengaturan.',
 };
 
 function getRoleBadgeClass(role: UserRole): string {
   if (role === 'admin') return 'bg-primary/10 text-blue-700';
+  if (role === 'team_leader') return 'bg-indigo-100 text-indigo-800';
   if (role === 'agent') return 'bg-emerald-100 text-emerald-800';
   return 'bg-amber-100 text-amber-800';
+}
+
+function formatRoleBadgeLabel(role: UserRole): string {
+  return role === 'team_leader' ? 'Team Leader CX' : role;
 }
 
 type ModalMode = { kind: 'create' } | { kind: 'edit'; user: AuthUser } | null;
@@ -108,7 +115,12 @@ export function UsersPage() {
     setShowPassword(false);
     setFormRole(target.role);
     setFormSubRole(
-      target.subRole ?? (target.role === 'agent' ? DEFAULT_AGENT_SUB_ROLE : ''),
+      target.subRole ??
+        (target.role === 'agent'
+          ? DEFAULT_AGENT_SUB_ROLE
+          : target.role === 'team_leader'
+            ? DEFAULT_TEAM_LEADER_SUB_ROLE
+            : ''),
     );
     setModalMode({ kind: 'edit', user: target });
   };
@@ -116,7 +128,17 @@ export function UsersPage() {
   const handleModalRoleChange = (nextRole: UserRole) => {
     setFormRole(nextRole);
     if (nextRole === 'agent') {
-      setFormSubRole((prev) => prev.trim() || DEFAULT_AGENT_SUB_ROLE);
+      setFormSubRole((prev) =>
+        !prev.trim() || prev.trim() === DEFAULT_TEAM_LEADER_SUB_ROLE
+          ? DEFAULT_AGENT_SUB_ROLE
+          : prev,
+      );
+    } else if (nextRole === 'team_leader') {
+      setFormSubRole((prev) =>
+        !prev.trim() || prev.trim() === DEFAULT_AGENT_SUB_ROLE
+          ? DEFAULT_TEAM_LEADER_SUB_ROLE
+          : prev,
+      );
     } else {
       setFormSubRole('');
     }
@@ -131,7 +153,9 @@ export function UsersPage() {
       const normalizedSubRole =
         formRole === 'agent'
           ? formSubRole.trim() || DEFAULT_AGENT_SUB_ROLE
-          : formSubRole.trim() || null;
+          : formRole === 'team_leader'
+            ? formSubRole.trim() || DEFAULT_TEAM_LEADER_SUB_ROLE
+            : formSubRole.trim() || null;
 
       if (modalMode.kind === 'create') {
         const res = await apiClient.createUser({
@@ -234,6 +258,7 @@ export function UsersPage() {
       all: users.length,
       admin: users.filter((u) => u.role === 'admin').length,
       cso: users.filter((u) => u.role === 'cso').length,
+      team_leader: users.filter((u) => u.role === 'team_leader').length,
       agent: users.filter((u) => u.role === 'agent').length,
     }),
     [users],
@@ -326,6 +351,7 @@ export function UsersPage() {
                   { id: 'all', label: `Semua (${roleCounts.all})` },
                   { id: 'admin', label: `Admin (${roleCounts.admin})` },
                   { id: 'cso', label: `CSO (${roleCounts.cso})` },
+                  { id: 'team_leader', label: `Team Leader CX (${roleCounts.team_leader})` },
                   { id: 'agent', label: `Agent (${roleCounts.agent})` },
                 ] as const
               ).map((tab) => (
@@ -405,7 +431,7 @@ export function UsersPage() {
                           u.role,
                         )}`}
                       >
-                        {u.role}
+                        {formatRoleBadgeLabel(u.role)}
                       </span>
                       {u.role === 'agent' ? (
                         <span
@@ -458,7 +484,7 @@ export function UsersPage() {
                               u.role,
                             )}`}
                           >
-                            {u.role}
+                            {formatRoleBadgeLabel(u.role)}
                           </span>
                           {u.subRole ? (
                             <span className="rounded-full border border-border bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-text-secondary">
@@ -550,6 +576,7 @@ export function UsersPage() {
                 >
                   <option value="cso">CSO (Pencarian Tiket)</option>
                   <option value="agent">Agent (Dashboard Khusus)</option>
+                  <option value="team_leader">Team Leader CX (Monitoring &amp; Distribusi)</option>
                   <option value="admin">Admin (Penuh)</option>
                 </select>
                 <p className="mt-1 text-[11px] text-text-secondary">
@@ -557,7 +584,7 @@ export function UsersPage() {
                 </p>
               </div>
 
-              {formRole === 'agent' ? (
+              {formRole === 'agent' || formRole === 'team_leader' ? (
                 <div>
                   <label htmlFor={subRoleId} className="mb-1 block text-xs font-medium text-slate-600">
                     Sub Role / Keterangan *
@@ -570,11 +597,16 @@ export function UsersPage() {
                     list={subRoleSuggestionsId}
                     value={formSubRole}
                     onChange={(e) => setFormSubRole(e.target.value)}
-                    placeholder={DEFAULT_AGENT_SUB_ROLE}
+                    placeholder={
+                      formRole === 'team_leader'
+                        ? DEFAULT_TEAM_LEADER_SUB_ROLE
+                        : DEFAULT_AGENT_SUB_ROLE
+                    }
                     className="min-h-10 w-full rounded-lg border border-border bg-white px-3 text-sm text-text-primary focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/20"
                   />
                   <datalist id={subRoleSuggestionsId}>
                     <option value={DEFAULT_AGENT_SUB_ROLE} />
+                    <option value={DEFAULT_TEAM_LEADER_SUB_ROLE} />
                   </datalist>
                 </div>
               ) : null}
@@ -594,7 +626,13 @@ export function UsersPage() {
                     required
                     value={formName}
                     onChange={(e) => setFormName(e.target.value)}
-                    placeholder={formRole === 'agent' ? 'Contoh: Sari CX' : 'Contoh: Rijal CSO'}
+                    placeholder={
+                      formRole === 'team_leader'
+                        ? 'Contoh: Andi TL CX'
+                        : formRole === 'agent'
+                          ? 'Contoh: Sari CX'
+                          : 'Contoh: Rijal CSO'
+                    }
                     className="min-h-10 w-full rounded-lg border border-border bg-white py-2 pr-3 pl-9 text-sm text-text-primary focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/20"
                   />
                 </div>
@@ -614,7 +652,13 @@ export function UsersPage() {
                     required
                     value={formUsername}
                     onChange={(e) => setFormUsername(e.target.value)}
-                    placeholder={formRole === 'agent' ? 'contoh: agent_cx' : 'contoh: cso_jakarta'}
+                    placeholder={
+                      formRole === 'team_leader'
+                        ? 'contoh: tl_cx'
+                        : formRole === 'agent'
+                          ? 'contoh: agent_cx'
+                          : 'contoh: cso_jakarta'
+                    }
                     className="min-h-10 w-full rounded-lg border border-border bg-white px-3 py-2 text-sm text-text-primary focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/20"
                   />
                 </div>

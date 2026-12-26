@@ -5,6 +5,7 @@ import { AppRoutes } from '../App';
 import { AuthProvider } from '../context/AuthContext';
 import { SpreadsheetProvider } from '../context/SpreadsheetContext';
 import { ToastProvider } from '../context/ToastContext';
+import { UsersPage } from '../pages/UsersPage';
 import { apiClient } from '../services/api/apiClient';
 import type { SpreadsheetDataSource } from '../services/spreadsheet';
 import type { AuthUser, CxBatchRecord, CxTicketRecord } from '../types/spreadsheet';
@@ -2479,4 +2480,203 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       );
     });
   }, 15000);
+
+  it('allows Admin to create Team Leader CX role in UsersPage and renders full Team Leader CX supervisory workspace without Ready lock', async () => {
+    const adminUser: AuthUser = {
+      id: 'usr_admin_tl_test',
+      name: 'Administrator',
+      username: 'admin',
+      role: 'admin',
+      subRole: null,
+      isActive: true,
+      isOnDuty: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const tlUser: AuthUser = {
+      id: 'usr_tl_cx_1',
+      name: 'Dewi Team Leader CX',
+      username: 'dewi_tl',
+      role: 'team_leader',
+      subRole: 'Team Leader Customer Experience',
+      isActive: true,
+      isOnDuty: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    // Part 1: UsersPage supports Team Leader CX role creation, filter tab & badge
+    vi.spyOn(apiClient, 'listUsers').mockResolvedValue({ users: [adminUser] });
+    const createUserSpy = vi.spyOn(apiClient, 'createUser').mockResolvedValue({ user: tlUser });
+
+    const usersView = render(
+      <MemoryRouter>
+        <ToastProvider>
+          <AuthProvider initialUser={adminUser}>
+            <UsersPage />
+          </AuthProvider>
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Administrator').length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Tambah Akun/i }));
+    const modal = await screen.findByRole('dialog');
+    fireEvent.change(within(modal).getByLabelText(/^Role$/i), {
+      target: { value: 'team_leader' },
+    });
+    expect(within(modal).getByLabelText(/Sub Role \/ Keterangan/i)).toHaveValue(
+      'Team Leader Customer Experience',
+    );
+    fireEvent.change(within(modal).getByLabelText(/Nama Lengkap/i), {
+      target: { value: 'Dewi Team Leader CX' },
+    });
+    fireEvent.change(within(modal).getByLabelText(/^Username/i), {
+      target: { value: 'dewi_tl' },
+    });
+    fireEvent.change(within(modal).getByLabelText(/^Password/i), {
+      target: { value: 'secret123' },
+    });
+    fireEvent.click(within(modal).getByRole('button', { name: /Simpan Akun/i }));
+
+    await waitFor(() => {
+      expect(createUserSpy).toHaveBeenCalledWith({
+        name: 'Dewi Team Leader CX',
+        username: 'dewi_tl',
+        password: 'secret123',
+        role: 'team_leader',
+        subRole: 'Team Leader Customer Experience',
+      });
+    });
+
+    expect(screen.getByRole('button', { name: /Team Leader CX \(1\)/i })).toBeInTheDocument();
+    usersView.unmount();
+
+    // Part 2: Logging in as Team Leader CX mounts Dashboard, Upload, Distribution, Results & Monitoring Shift without Bucket Saya or Ready lock
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [sampleBatch] });
+    vi.spyOn(apiClient, 'cxGetDashboard').mockResolvedValue({
+      summary: {
+        totalUploaded: 2,
+        totalEligible: 2,
+        totalEliminated: 0,
+        totalUnassigned: 2,
+        totalDistributed: 0,
+        pendingCount: 0,
+        callbackCount: 0,
+        completedCount: 0,
+        disconnectedCount: 0,
+        sesuaiCount: 0,
+        tidakSesuaiCount: 0,
+        keluhanStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
+        newActivationStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
+        agents: [
+          {
+            id: 'usr_agent_off',
+            name: 'SMG ARDANI',
+            username: 'ardani',
+            subRole: 'Agent Customer Experience',
+            isOnDuty: false,
+            pendingCount: 0,
+            callbackCount: 0,
+            completedCount: 0,
+            disconnectedCount: 0,
+            sesuaiCount: 0,
+            tidakSesuaiCount: 0,
+            totalAssignedCount: 0,
+          },
+        ],
+      },
+    });
+    vi.spyOn(apiClient, 'cxGetAgents').mockResolvedValue({
+      agents: [
+        {
+          id: 'usr_agent_off',
+          name: 'SMG ARDANI',
+          username: 'ardani',
+          subRole: 'Agent Customer Experience',
+          isOnDuty: false,
+          pendingCount: 0,
+          callbackCount: 0,
+          completedCount: 0,
+          disconnectedCount: 0,
+          sesuaiCount: 0,
+          tidakSesuaiCount: 0,
+          totalAssignedCount: 0,
+        },
+      ],
+    });
+    const setDutySpy = vi.spyOn(apiClient, 'cxSetAgentDuty').mockResolvedValue({
+      user: {
+        ...agentUser,
+        id: 'usr_agent_off',
+        name: 'SMG ARDANI',
+        isOnDuty: true,
+      },
+    });
+    vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [],
+      totalItems: 0,
+      page: 1,
+      pageSize: 15,
+      totalPages: 1,
+    });
+    const logsSpy = vi.spyOn(apiClient, 'cxListAgentLogs').mockResolvedValue({
+      items: [
+        {
+          id: 'cxl_tl_1',
+          agentUserId: 'usr_agent_off',
+          agentName: 'SMG ARDANI',
+          agentUsername: 'ardani',
+          eventType: 'on_duty',
+          actorUserId: 'usr_tl_cx_1',
+          actorName: 'Dewi Team Leader CX',
+          note: 'On-Duty diaktifkan oleh Team Leader CX',
+          createdAt: now,
+        },
+      ],
+      totalItems: 1,
+      page: 1,
+      pageSize: 25,
+      totalPages: 1,
+      todayStats: { loginCount: 1, onDutyCount: 1, endShiftCount: 0, logoutCount: 0 },
+      shifts: [],
+      shiftsTotalItems: 0,
+      shiftsTotalPages: 1,
+    });
+
+    renderAgentAt('/', tlUser);
+
+    await waitFor(() => {
+      expect(screen.getByText('Team Leader Aktif')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /Monitoring Shift/i })).toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: /Bucket Saya/i })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Akun Anda Belum Ready/i)).not.toBeInTheDocument();
+      // Dashboard table has clickable Duty toggle for Team Leader CX
+      expect(screen.getByRole('button', { name: /Belum Ready/i })).toBeInTheDocument();
+    });
+
+    // Navigate to Distribution -> Team Leader CX can activate Off-Duty agent directly via Set Ready
+    fireEvent.click(screen.getAllByRole('link', { name: /Distribution/i })[0]);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Aktifkan Semua Off-Duty \(1\)/i })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Set Ready/i }));
+    await waitFor(() => {
+      expect(setDutySpy).toHaveBeenCalledWith('usr_agent_off', true);
+    });
+
+    // Navigate to Monitoring Shift -> displays Agent activity logs
+    fireEvent.click(screen.getAllByRole('link', { name: /Monitoring Shift/i })[0]);
+    await waitFor(() => {
+      expect(logsSpy).toHaveBeenCalled();
+      expect(screen.getByText('Ready Akun Saat Ini')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Log Detail/i }));
+    await waitFor(() => {
+      expect(screen.getByText('On-Duty diaktifkan oleh Team Leader CX')).toBeInTheDocument();
+    });
+  });
 });

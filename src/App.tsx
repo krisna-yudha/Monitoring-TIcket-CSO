@@ -60,7 +60,7 @@ export function AppRoutes() {
     );
   }
 
-  if (auth.user.role === 'agent') {
+  if (auth.user.role === 'agent' || auth.user.role === 'team_leader') {
     return (
       <Routes>
         <Route path="/*" element={<AgentDashboardPage />} />

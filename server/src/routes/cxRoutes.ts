@@ -157,7 +157,7 @@ export function createCxRoutes(
   const router = Router();
   const requireAuth = createAuthMiddleware(config.authSecret, userRepo);
 
-  router.use(requireAuth, requireRole('agent', 'admin'));
+  router.use(requireAuth, requireRole('agent', 'team_leader', 'admin'));
 
   const requireAgentReady = (
     req: AuthenticatedRequest,
@@ -237,7 +237,9 @@ export function createCxRoutes(
   router.patch('/agents/:id/duty', async (req: AuthenticatedRequest, res, next) => {
     try {
       const targetId = String(req.params.id ?? '');
-      if (req.user?.role !== 'admin' && req.user?.sub !== targetId) {
+      const canManageAllAgents =
+        req.user?.role === 'admin' || req.user?.role === 'team_leader';
+      if (!canManageAllAgents && req.user?.sub !== targetId) {
         res.status(403).json({
           error: {
             code: 'FORBIDDEN',
@@ -266,7 +268,9 @@ export function createCxRoutes(
             req.user?.sub && req.user.sub !== targetId
               ? await userRepo.findById(req.user.sub)
               : user;
-          const byAdmin = req.user?.sub !== targetId;
+          const bySupervisor = req.user?.sub !== targetId;
+          const supervisorLabel =
+            req.user?.role === 'team_leader' ? 'Team Leader CX' : 'Admin';
           await cxRepo.recordAgentActivity({
             agentUserId: user.id,
             agentName: user.name,
@@ -274,10 +278,10 @@ export function createCxRoutes(
             eventType: req.body.isOnDuty ? 'on_duty' : 'end_shift',
             actorUserId: req.user?.sub ?? user.id,
             actorName: actorUser?.name ?? req.user?.username ?? user.name,
-            note: byAdmin
+            note: bySupervisor
               ? req.body.isOnDuty
-                ? 'On-Duty diaktifkan oleh Admin'
-                : 'End shift ditetapkan oleh Admin'
+                ? `On-Duty diaktifkan oleh ${supervisorLabel}`
+                : `End shift ditetapkan oleh ${supervisorLabel}`
               : req.body.isOnDuty
                 ? 'Mulai On-Duty (Ready Akun)'
                 : 'Mengakhiri shift (Off-Duty)',
@@ -536,11 +540,15 @@ export function createCxRoutes(
         });
         return;
       }
-      if (req.user?.role !== 'admin' && batch.uploadedByUserId !== req.user?.sub) {
+      if (
+        req.user?.role !== 'admin' &&
+        req.user?.role !== 'team_leader' &&
+        batch.uploadedByUserId !== req.user?.sub
+      ) {
         res.status(403).json({
           error: {
             code: 'FORBIDDEN',
-            message: 'Hanya pengupload batch atau Admin yang dapat menghapus batch ini.',
+            message: 'Hanya pengupload batch, Team Leader CX, atau Admin yang dapat menghapus batch ini.',
           },
         });
         return;
@@ -914,8 +922,8 @@ export function createCxRoutes(
     }
   });
 
-  // --- Admin Agent Login / On-Duty / End Shift Logs ---
-  router.get('/agent-logs', requireRole('admin'), async (req, res, next) => {
+  // --- Admin & Team Leader CX Agent Login / On-Duty / End Shift Logs ---
+  router.get('/agent-logs', requireRole('admin', 'team_leader'), async (req, res, next) => {
     try {
       const agentUserId =
         typeof req.query.agentUserId === 'string' && req.query.agentUserId.trim()

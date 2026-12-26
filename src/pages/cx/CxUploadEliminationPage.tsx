@@ -1174,7 +1174,9 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
                 </Link>
               ) : null}
               {activeBatch &&
-              (user?.role === 'admin' || activeBatch.uploadedByUserId === user?.id) ? (
+              (user?.role === 'admin' ||
+                user?.role === 'team_leader' ||
+                activeBatch.uploadedByUserId === user?.id) ? (
                 <button
                   type="button"
                   onClick={() => setDeleteBatchTarget(activeBatch)}

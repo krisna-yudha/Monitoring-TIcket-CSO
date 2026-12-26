@@ -130,7 +130,7 @@ export interface ToastNotification {
 
 export type FilterOperator = 'contains' | 'equals' | 'starts_with' | 'not_contains';
 
-export type UserRole = 'admin' | 'cso' | 'agent';
+export type UserRole = 'admin' | 'cso' | 'agent' | 'team_leader';
 
 export interface AuthUser {
   id: string;

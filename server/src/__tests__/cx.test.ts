@@ -129,6 +129,20 @@ function createCxTestEnv() {
     },
     'agent123',
   );
+  seedUser(
+    {
+      id: 'usr_tl_1',
+      name: 'Andi Team Leader CX',
+      username: 'tl_cx',
+      role: 'team_leader',
+      subRole: 'Team Leader Customer Experience',
+      isActive: true,
+      isOnDuty: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    'tl123',
+  );
 
   const userRepo = {
     async findByUsernameWithSecret(username: string) {
@@ -507,11 +521,11 @@ function createCxTestEnv() {
         callbackAt?: string | null;
         formAnswers?: CxGangguanFormAnswers | null;
       },
-      actor: { userId: string; role: 'admin' | 'cso' | 'agent' },
+      actor: { userId: string; role: 'admin' | 'cso' | 'agent' | 'team_leader' },
     ) {
       const t = tickets.get(ticketId);
       if (!t) throw new CxRepositoryError(404, 'TICKET_NOT_FOUND', 'Tiket tidak ditemukan.');
-      if (actor.role !== 'admin' && t.assignedToUserId !== actor.userId) {
+      if (actor.role !== 'admin' && actor.role !== 'team_leader' && t.assignedToUserId !== actor.userId) {
         throw new CxRepositoryError(403, 'NOT_TICKET_OWNER', 'Bukan pemilik tiket.');
       }
       t.serviceType = payload.serviceType;
@@ -1589,5 +1603,89 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     const secondRun = await repo.cleanupExpiredBatches(nowWib);
     expect(secondRun.purgedTicketsCount).toBe(0);
     expect(secondRun.deletedBatchesCount).toBe(0);
+  });
+
+  it('allows Team Leader CX to upload, activate Off-Duty agents, distribute, monitor dashboard/logs, edit & export results without personal Ready lock', async () => {
+    const { app } = createCxTestEnv();
+
+    const tlLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'tl_cx', password: 'tl123' });
+    expect(tlLogin.status).toBe(200);
+    expect(tlLogin.body.user.role).toBe('team_leader');
+    const tlToken = tlLogin.body.token as string;
+
+    // 1. Upload & create batch without needing personal On-Duty toggle
+    const workbookBuf = await buildSampleXlsxBuffer();
+    const createBatchRes = await request(app)
+      .post('/api/cx/batches')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .field('batchName', 'Tarikan Pagi TL')
+      .attach('file', workbookBuf, 'tarikan_tl.xlsx');
+    expect(createBatchRes.status).toBe(201);
+    const batchId = createBatchRes.body.batch.id as string;
+
+    // 2. Activate Off-Duty agent1 so agent can work, and verify audit log records Team Leader CX
+    const setDutyRes = await request(app)
+      .patch('/api/cx/agents/usr_agent_1/duty')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({ isOnDuty: true });
+    expect(setDutyRes.status).toBe(200);
+    expect(setDutyRes.body.user.isOnDuty).toBe(true);
+
+    const logsRes = await request(app)
+      .get('/api/cx/agent-logs')
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(logsRes.status).toBe(200);
+    expect(
+      logsRes.body.items.some(
+        (item: CxAgentActivityLog) =>
+          item.agentUserId === 'usr_agent_1' &&
+          item.eventType === 'on_duty' &&
+          item.note === 'On-Duty diaktifkan oleh Team Leader CX',
+      ),
+    ).toBe(true);
+
+    // 3. Distribute to activated agent & monitor dashboard (team_leader excluded from Agent workload list)
+    const distRes = await request(app)
+      .post(`/api/cx/batches/${batchId}/distribute`)
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({ mode: 'round_robin', agentIds: ['usr_agent_1'] });
+    expect(distRes.status).toBe(200);
+    expect(distRes.body.assignedCount).toBeGreaterThan(0);
+
+    const dashRes = await request(app)
+      .get('/api/cx/dashboard')
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(dashRes.status).toBe(200);
+    expect(dashRes.body.summary.totalDistributed).toBe(distRes.body.assignedCount);
+    expect(
+      dashRes.body.summary.agents.some((a: { id: string }) => a.id === 'usr_tl_1'),
+    ).toBe(false);
+
+    // 4. Fetch assigned ticket, submit/update survey via TL authority, and export Excel report
+    const ticketsRes = await request(app)
+      .get(`/api/cx/tickets?batchId=${batchId}&scope=assigned`)
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(ticketsRes.status).toBe(200);
+    const firstTicketId = ticketsRes.body.items[0].id as string;
+
+    const editRes = await request(app)
+      .patch(`/api/cx/tickets/${firstTicketId}/form`)
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        conformityStatus: 'sesuai',
+        callStatus: 'completed',
+        agentNotes: 'Diverifikasi Team Leader CX',
+      });
+    expect(editRes.status).toBe(200);
+
+    const exportRes = await request(app)
+      .get('/api/cx/results/export?format=csv')
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(exportRes.status).toBe(200);
+    expect(exportRes.text).toContain('Diverifikasi Team Leader CX');
   });
 });

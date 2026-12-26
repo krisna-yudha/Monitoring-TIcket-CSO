@@ -22,6 +22,7 @@ import type {
   CxServiceType,
   CxTicketRecord,
   SpreadsheetColumn,
+  UserRole,
 } from '../types/domain.js';
 
 interface CxBatchRowDb extends RowDataPacket {
@@ -1613,7 +1614,7 @@ export class CxRepository {
       callbackAt?: string | null;
       formAnswers?: CxGangguanFormAnswers | null;
     },
-    actor: { userId: string; role: 'admin' | 'cso' | 'agent' },
+    actor: { userId: string; role: UserRole },
   ): Promise<CxTicketRecord> {
     const existing = await this.getTicketById(ticketId);
     if (!existing) {
@@ -1626,11 +1627,15 @@ export class CxRepository {
         'Tiket harus berstatus lolos eliminasi dan sudah terdistribusi sebelum pengisian form.',
       );
     }
-    if (actor.role !== 'admin' && existing.assignedToUserId !== actor.userId) {
+    if (
+      actor.role !== 'admin' &&
+      actor.role !== 'team_leader' &&
+      existing.assignedToUserId !== actor.userId
+    ) {
       throw new CxRepositoryError(
         403,
         'NOT_TICKET_OWNER',
-        'Hanya Agent CX pemilik tiket atau Admin yang dapat mengisi atau mengedit form tiket ini.',
+        'Hanya Agent CX pemilik tiket, Team Leader CX, atau Admin yang dapat mengisi atau mengedit form tiket ini.',
       );
     }
 

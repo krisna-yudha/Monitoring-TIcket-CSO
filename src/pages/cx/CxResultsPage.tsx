@@ -186,7 +186,9 @@ export function CxResultsPage() {
   };
 
   const canEditTicket = (ticket: CxTicketRecord) =>
-    user?.role === 'admin' || ticket.assignedToUserId === user?.id;
+    user?.role === 'admin' ||
+    user?.role === 'team_leader' ||
+    ticket.assignedToUserId === user?.id;
 
   return (
     <div className="space-y-4">

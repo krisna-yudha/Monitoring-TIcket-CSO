@@ -10,6 +10,7 @@ import {
 import {
   ArrowLeft,
   ClipboardList,
+  Clock,
   Headphones,
   Inbox,
   LayoutDashboard,
@@ -23,6 +24,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { CxAgentActivityLogsPanel } from '../components/cx/CxAgentActivityLogsPanel';
 import { CxOverviewPanel } from '../components/cx/CxOverviewPanel';
 import { useOptionalAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -40,7 +42,7 @@ interface CxNavItem {
   description: string;
 }
 
-const CX_NAV_ITEMS: CxNavItem[] = [
+const AGENT_NAV_ITEMS: CxNavItem[] = [
   {
     subPath: '',
     label: 'Dashboard CX',
@@ -75,6 +77,44 @@ const CX_NAV_ITEMS: CxNavItem[] = [
     mobileLabel: 'Hasil',
     icon: ClipboardList,
     description: 'Rekap hasil kerja tim & ekspor laporan',
+  },
+];
+
+const TEAM_LEADER_NAV_ITEMS: CxNavItem[] = [
+  {
+    subPath: '',
+    label: 'Dashboard CX',
+    mobileLabel: 'Dashboard',
+    icon: LayoutDashboard,
+    description: 'Pantau KPI, performa & aktivasi Agent CX',
+  },
+  {
+    subPath: '/upload',
+    label: 'Upload & Eliminasi',
+    mobileLabel: 'Upload',
+    icon: Upload,
+    description: 'Upload tarikan data Excel & eliminasi',
+  },
+  {
+    subPath: '/distribution',
+    label: 'Distribution',
+    mobileLabel: 'Distribusi',
+    icon: Send,
+    description: 'Aktifkan akun Off-Duty & bagi rata tiket',
+  },
+  {
+    subPath: '/results',
+    label: 'Hasil Pengisian',
+    mobileLabel: 'Hasil',
+    icon: ClipboardList,
+    description: 'Pantau & tarik ekspor hasil survei tim CX',
+  },
+  {
+    subPath: '/logs',
+    label: 'Monitoring Shift',
+    mobileLabel: 'Shift',
+    icon: Clock,
+    description: 'Log login, On-Duty, & aktivitas Agent CX',
   },
 ];
 
@@ -129,17 +169,23 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
     return `${basePath}${subPath}`;
   };
 
+  const isTeamLeader = user?.role === 'team_leader';
+  const navItems = isTeamLeader ? TEAM_LEADER_NAV_ITEMS : AGENT_NAV_ITEMS;
+
   const currentNav =
-    CX_NAV_ITEMS.find((item) => {
+    navItems.find((item) => {
       const full = toRoute(item.subPath);
       if (!item.subPath) {
         return pathname === full || pathname === `${full}/`;
       }
       return pathname.startsWith(full);
-    }) ?? CX_NAV_ITEMS[0];
+    }) ?? navItems[0];
 
-  const subRoleLabel = user?.subRole?.trim() || 'Agent Customer Experience';
+  const subRoleLabel =
+    user?.subRole?.trim() ||
+    (isTeamLeader ? 'Team Leader Customer Experience' : 'Agent Customer Experience');
   const isAgentNotReady = user?.role === 'agent' && !user.isOnDuty;
+  const canSuperviseCx = isTeamLeader || user?.role === 'admin';
 
   const handleToggleDuty = async () => {
     if (!user || user.role !== 'agent') return;
@@ -210,7 +256,7 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
-          {CX_NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             const target = toRoute(item.subPath);
             return (
@@ -248,7 +294,7 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
           <div className="border-t border-border p-3.5">
             <div className="rounded-xl border border-border bg-background p-3">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-text-secondary">
-                Agent Aktif
+                {isTeamLeader ? 'Team Leader Aktif' : 'Agent Aktif'}
               </p>
               <p className="mt-1 truncate text-xs font-semibold text-text-primary">{user.name}</p>
               <p className="truncate text-[11px] text-text-secondary">{subRoleLabel}</p>
@@ -290,7 +336,7 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
               </button>
             </div>
             <nav className="flex-1 space-y-1 p-3">
-              {CX_NAV_ITEMS.map((item) => {
+              {navItems.map((item) => {
                 const Icon = item.icon;
                 const target = toRoute(item.subPath);
                 return (
@@ -471,7 +517,7 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
                       </button>
                     </div>
                   ) : null}
-                  <CxOverviewPanel />
+                  <CxOverviewPanel allowToggleAgentDuty={canSuperviseCx} />
                 </div>
               }
             />
@@ -498,7 +544,9 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
             <Route
               path="bucket"
               element={
-                isAgentNotReady ? (
+                isTeamLeader ? (
+                  <Navigate to={basePath || '/'} replace />
+                ) : isAgentNotReady ? (
                   <CxReadyGate onActivate={() => void handleToggleDuty()} loading={togglingDuty} />
                 ) : (
                   <CxBucketPage />
@@ -515,6 +563,16 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
                 )
               }
             />
+            <Route
+              path="logs"
+              element={
+                canSuperviseCx ? (
+                  <CxAgentActivityLogsPanel />
+                ) : (
+                  <Navigate to={basePath || '/'} replace />
+                )
+              }
+            />
             <Route path="*" element={<Navigate to={basePath || '/'} replace />} />
           </Routes>
         </main>
@@ -525,7 +583,7 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
         aria-label="Navigasi mobile CX"
         className="fixed right-0 bottom-0 left-0 z-40 grid grid-cols-5 border-t border-border bg-white/95 backdrop-blur-xs md:hidden"
       >
-        {CX_NAV_ITEMS.map((item) => {
+        {navItems.map((item) => {
           const Icon = item.icon;
           const target = toRoute(item.subPath);
           return (

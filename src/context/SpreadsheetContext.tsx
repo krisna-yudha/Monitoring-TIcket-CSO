@@ -212,8 +212,9 @@ export function SpreadsheetProvider({
   const currentPathname = locationContext?.location?.pathname ?? '';
   const isBackendMode = !injectedDataSource;
   const currentUser = auth?.user ?? null;
-  const isCxWorkspaceActive =
-    currentUser?.role === 'agent' || isCxMenuPath(currentPathname);
+  const isCxRole =
+    currentUser?.role === 'agent' || currentUser?.role === 'team_leader';
+  const isCxWorkspaceActive = isCxRole || isCxMenuPath(currentPathname);
   const isCxWorkspaceActiveRef = useRef(isCxWorkspaceActive);
   isCxWorkspaceActiveRef.current = isCxWorkspaceActive;
   const bootstrappedUserIdRef = useRef<string | null>(null);
@@ -286,6 +287,7 @@ export function SpreadsheetProvider({
       !isBackendMode ||
       !currentUser ||
       currentUser.role === 'agent' ||
+      currentUser.role === 'team_leader' ||
       isCxWorkspaceActiveRef.current
     ) {
       return;
@@ -312,10 +314,14 @@ export function SpreadsheetProvider({
   }, [isBackendMode, currentUser]);
 
   // Clear or hydrate workspace when auth user / route changes in Backend mode.
-  // Skip loading & syncing when operating inside Menu CX (/agent/*, /cx-monitoring, or agent role).
+  // Skip loading & syncing when operating inside Menu CX (/agent/*, /cx-monitoring, agent, or team_leader).
   useEffect(() => {
     if (!isBackendMode) return;
-    if (!currentUser || currentUser.role === 'agent') {
+    if (
+      !currentUser ||
+      currentUser.role === 'agent' ||
+      currentUser.role === 'team_leader'
+    ) {
       bootstrappedUserIdRef.current = null;
       setConnections([]);
       setDatasetsByKey({});

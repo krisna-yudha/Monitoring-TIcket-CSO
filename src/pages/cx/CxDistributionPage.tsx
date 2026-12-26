@@ -53,6 +53,8 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
   const [totalItems, setTotalItems] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [togglingAgentId, setTogglingAgentId] = useState<string | null>(null);
+  const [activatingAll, setActivatingAll] = useState(false);
 
   const [reassignTarget, setReassignTarget] = useState<CxTicketRecord | null>(null);
 
@@ -129,6 +131,8 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
     ? Math.max(0, activeBatch.eligibleCount - activeBatch.distributedCount)
     : 0;
   const onDutyAgents = useMemo(() => agents.filter((a) => a.isOnDuty), [agents]);
+  const offDutyAgents = useMemo(() => agents.filter((a) => !a.isOnDuty), [agents]);
+  const canManageDuty = user?.role === 'admin' || user?.role === 'team_leader';
   const batchLabelMap = useMemo(() => buildCxBatchLabelMap(batches), [batches]);
 
   // Live simulation of how many tickets each selected On-Duty agent will receive
@@ -188,6 +192,60 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
     } catch (err) {
       const msg = err instanceof ApiClientError ? err.message : 'Gagal mengubah status Duty.';
       showToast({ title: 'Gagal', description: msg, tone: 'error' });
+    }
+  };
+
+  const handleToggleAgentDuty = async (agent: CxAgentStatus) => {
+    setTogglingAgentId(agent.id);
+    try {
+      const nextDuty = !agent.isOnDuty;
+      const res = await apiClient.cxSetAgentDuty(agent.id, nextDuty);
+      if (res.user.isOnDuty) {
+        setSelectedAgentIds((prev) => (prev.includes(agent.id) ? prev : [...prev, agent.id]));
+      }
+      showToast({
+        title: res.user.isOnDuty
+          ? `${agent.name} diaktifkan Ready Akun`
+          : `${agent.name} di-set Belum Ready`,
+        tone: res.user.isOnDuty ? 'success' : 'info',
+      });
+      await loadMeta();
+    } catch (err) {
+      const msg = err instanceof ApiClientError ? err.message : 'Gagal mengubah status Duty agent.';
+      showToast({ title: 'Gagal', description: msg, tone: 'error' });
+    } finally {
+      setTogglingAgentId(null);
+    }
+  };
+
+  const handleActivateAllOffDuty = async () => {
+    if (offDutyAgents.length === 0) return;
+    setActivatingAll(true);
+    try {
+      const results = await Promise.allSettled(
+        offDutyAgents.map((a) => apiClient.cxSetAgentDuty(a.id, true)),
+      );
+      const activatedIds: string[] = [];
+      let failedCount = 0;
+      results.forEach((res, idx) => {
+        if (res.status === 'fulfilled' && res.value.user.isOnDuty) {
+          activatedIds.push(offDutyAgents[idx]!.id);
+        } else {
+          failedCount += 1;
+        }
+      });
+      if (activatedIds.length > 0) {
+        setSelectedAgentIds((prev) => Array.from(new Set([...prev, ...activatedIds])));
+      }
+      showToast({
+        title: `${activatedIds.length} Agent CX diaktifkan Ready Akun`,
+        description:
+          failedCount > 0 ? `${failedCount} akun gagal diperbarui.` : 'Siap menerima distribusi.',
+        tone: failedCount > 0 ? 'warning' : 'success',
+      });
+      await loadMeta();
+    } finally {
+      setActivatingAll(false);
     }
   };
 
@@ -339,21 +397,38 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
                 <span className="text-xs font-semibold text-text-secondary">
                   Target Akun Ready
                 </span>
-                {onDutyAgents.length > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSelectedAgentIds(
-                        selectedAgentIds.length === onDutyAgents.length
-                          ? []
-                          : onDutyAgents.map((a) => a.id),
-                      )
-                    }
-                    className="text-xs font-medium text-primary hover:underline"
-                  >
-                    {selectedAgentIds.length === onDutyAgents.length ? 'Kosongkan' : 'Pilih Semua'}
-                  </button>
-                ) : null}
+                <div className="flex flex-wrap items-center gap-2">
+                  {canManageDuty && offDutyAgents.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleActivateAllOffDuty()}
+                      disabled={activatingAll}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-60"
+                    >
+                      <Power className="h-3 w-3" aria-hidden="true" />
+                      <span>
+                        {activatingAll
+                          ? 'Mengaktifkan…'
+                          : `Aktifkan Semua Off-Duty (${offDutyAgents.length})`}
+                      </span>
+                    </button>
+                  ) : null}
+                  {onDutyAgents.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedAgentIds(
+                          selectedAgentIds.length === onDutyAgents.length
+                            ? []
+                            : onDutyAgents.map((a) => a.id),
+                        )
+                      }
+                      className="text-xs font-medium text-primary hover:underline"
+                    >
+                      {selectedAgentIds.length === onDutyAgents.length ? 'Kosongkan' : 'Pilih Semua'}
+                    </button>
+                  ) : null}
+                </div>
               </div>
 
               {user?.role === 'agent' && !user.isOnDuty ? (
@@ -370,76 +445,104 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
                 </div>
               ) : null}
 
-              {onDutyAgents.length === 0 ? (
+              {onDutyAgents.length === 0 && (!canManageDuty || agents.length === 0) ? (
                 <div className="rounded-lg border border-dashed border-border bg-white p-3 text-center text-xs text-text-secondary">
                   Belum ada akun yang berstatus Ready. Wajib Ready Akun terlebih dahulu.
                 </div>
               ) : (
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {agents.map((agent) => {
-                    const checked = selectedAgentIds.includes(agent.id);
-                    const willGet = simulation.counts.get(agent.id) ?? 0;
-                    return (
-                      <div
-                        key={agent.id}
-                        className={`flex items-center justify-between gap-2 rounded-lg border p-2.5 ${
-                          !agent.isOnDuty
-                            ? 'border-border bg-slate-50 opacity-60'
-                            : checked
-                              ? 'border-primary/40 bg-white shadow-xs'
-                              : 'border-border bg-white'
-                        }`}
-                      >
-                        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-                          <input
-                            type="checkbox"
-                            disabled={!agent.isOnDuty}
-                            checked={agent.isOnDuty && checked}
-                            onChange={() => toggleTargetAgent(agent.id)}
-                            className="h-4 w-4 rounded border-slate-300 text-primary"
-                          />
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-semibold text-text-primary">
-                              {agent.name}
-                            </p>
-                            <p className="text-[11px] text-text-secondary tabular-nums">
-                              {agent.isOnDuty ? (
-                                <span className="font-medium text-success">Ready Akun</span>
-                              ) : (
-                                'Belum Ready'
-                              )}{' '}
-                              • Bucket: {agent.totalAssignedCount}
-                            </p>
-                          </div>
-                        </label>
-
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {agent.isOnDuty && checked && willGet > 0 ? (
-                            <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-bold text-primary tabular-nums">
-                              +{formatNumber(willGet)}
-                            </span>
-                          ) : null}
-                          {mode === 'per_agent_quota' && agent.isOnDuty && checked ? (
+                <>
+                  {onDutyAgents.length === 0 && canManageDuty ? (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
+                      Semua Agent CX masih Off-Duty. Klik <strong>Set Ready</strong> pada agent di
+                      bawah agar siap menerima distribusi.
+                    </div>
+                  ) : null}
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {agents.map((agent) => {
+                      const checked = selectedAgentIds.includes(agent.id);
+                      const willGet = simulation.counts.get(agent.id) ?? 0;
+                      return (
+                        <div
+                          key={agent.id}
+                          className={`flex items-center justify-between gap-2 rounded-lg border p-2.5 ${
+                            !agent.isOnDuty
+                              ? 'border-border bg-slate-50/90'
+                              : checked
+                                ? 'border-primary/40 bg-white shadow-xs'
+                                : 'border-border bg-white'
+                          }`}
+                        >
+                          <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
                             <input
-                              type="number"
-                              min={0}
-                              max={10000}
-                              aria-label={`Kuota untuk ${agent.name}`}
-                              value={perAgentQuotas[agent.id] ?? 0}
-                              onChange={(e) =>
-                                setPerAgentQuotas((prev) => ({
-                                  ...prev,
-                                  [agent.id]: Math.max(0, Number(e.target.value) || 0),
-                                }))
-                              }
-                              className="h-7.5 w-14 rounded border border-border bg-white px-1.5 text-right text-xs font-semibold tabular-nums"
+                              type="checkbox"
+                              disabled={!agent.isOnDuty}
+                              checked={agent.isOnDuty && checked}
+                              onChange={() => toggleTargetAgent(agent.id)}
+                              className="h-4 w-4 rounded border-slate-300 text-primary disabled:opacity-50"
                             />
-                          ) : null}
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-semibold text-text-primary">
+                                {agent.name}
+                              </p>
+                              <p className="text-[11px] text-text-secondary tabular-nums">
+                                {agent.isOnDuty ? (
+                                  <span className="font-medium text-success">Ready Akun</span>
+                                ) : (
+                                  'Belum Ready'
+                                )}{' '}
+                                • Bucket: {agent.totalAssignedCount}
+                              </p>
+                            </div>
+                          </label>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {agent.isOnDuty && checked && willGet > 0 ? (
+                              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-bold text-primary tabular-nums">
+                                +{formatNumber(willGet)}
+                              </span>
+                            ) : null}
+                            {mode === 'per_agent_quota' && agent.isOnDuty && checked ? (
+                              <input
+                                type="number"
+                                min={0}
+                                max={10000}
+                                aria-label={`Kuota untuk ${agent.name}`}
+                                value={perAgentQuotas[agent.id] ?? 0}
+                                onChange={(e) =>
+                                  setPerAgentQuotas((prev) => ({
+                                    ...prev,
+                                    [agent.id]: Math.max(0, Number(e.target.value) || 0),
+                                  }))
+                                }
+                                className="h-7.5 w-14 rounded border border-border bg-white px-1.5 text-right text-xs font-semibold tabular-nums"
+                              />
+                            ) : null}
+                            {canManageDuty ? (
+                              <button
+                                type="button"
+                                disabled={togglingAgentId === agent.id || activatingAll}
+                                onClick={() => void handleToggleAgentDuty(agent)}
+                                title={
+                                  agent.isOnDuty
+                                    ? `Set ${agent.name} ke Off-Duty`
+                                    : `Aktifkan ${agent.name} Ready Akun`
+                                }
+                                className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[10px] font-semibold transition-colors disabled:opacity-50 ${
+                                  agent.isOnDuty
+                                    ? 'border-border bg-white text-slate-600 hover:bg-slate-100'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                }`}
+                              >
+                                <Power className="h-3 w-3" aria-hidden="true" />
+                                <span>{agent.isOnDuty ? 'Off-Duty' : 'Set Ready'}</span>
+                              </button>
+                            ) : null}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                </>
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

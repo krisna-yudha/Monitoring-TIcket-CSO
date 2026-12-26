@@ -107,7 +107,7 @@ export function createDatabaseHandle(config: ServerConfig): DatabaseHandle {
         name VARCHAR(120) NOT NULL,
         username VARCHAR(80) NOT NULL UNIQUE,
         password_hash VARCHAR(255) NOT NULL,
-        role ENUM('admin', 'cso', 'agent') NOT NULL DEFAULT 'cso',
+        role ENUM('admin', 'cso', 'agent', 'team_leader') NOT NULL DEFAULT 'cso',
         sub_role VARCHAR(120) NULL,
         is_active TINYINT(1) NOT NULL DEFAULT 1,
         is_on_duty TINYINT(1) NOT NULL DEFAULT 0,
@@ -118,9 +118,13 @@ export function createDatabaseHandle(config: ServerConfig): DatabaseHandle {
 
     const [roleCols] = await conn.query("SHOW COLUMNS FROM users LIKE 'role'");
     const roleCol = (roleCols as Array<{ Type?: string }>)[0];
-    if (roleCol && typeof roleCol.Type === 'string' && !roleCol.Type.includes("'agent'")) {
+    if (
+      roleCol &&
+      typeof roleCol.Type === 'string' &&
+      (!roleCol.Type.includes("'agent'") || !roleCol.Type.includes("'team_leader'"))
+    ) {
       await conn.query(
-        "ALTER TABLE users MODIFY COLUMN role ENUM('admin', 'cso', 'agent') NOT NULL DEFAULT 'cso'",
+        "ALTER TABLE users MODIFY COLUMN role ENUM('admin', 'cso', 'agent', 'team_leader') NOT NULL DEFAULT 'cso'",
       );
     }
 

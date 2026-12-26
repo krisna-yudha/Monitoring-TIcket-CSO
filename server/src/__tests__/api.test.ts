@@ -77,7 +77,7 @@ function createTestEnv() {
       name: string;
       username: string;
       password: string;
-      role: 'admin' | 'cso' | 'agent';
+      role: 'admin' | 'cso' | 'agent' | 'team_leader';
       subRole?: string | null;
     }) {
       const u: UserRecord = {
@@ -98,7 +98,7 @@ function createTestEnv() {
       id: string,
       updates: {
         name?: string;
-        role?: 'admin' | 'cso' | 'agent';
+        role?: 'admin' | 'cso' | 'agent' | 'team_leader';
         subRole?: string | null;
         isActive?: boolean;
         password?: string;
@@ -514,5 +514,39 @@ describe('Express API Auth, RBAC, and Spreadsheet Endpoints', () => {
       .send({ role: 'agent' });
     expect(selfDemote.status).toBe(400);
     expect(selfDemote.body.error.code).toBe('SELF_LOCKOUT');
+
+    // Admin creates Team Leader CX account (defaults subRole cleanly) & TL cannot hit admin-only endpoints
+    const createTl = await request(app)
+      .post('/api/users')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Andi TL CX',
+        username: 'tl_cx',
+        password: 'password123',
+        role: 'team_leader',
+      });
+    expect(createTl.status).toBe(201);
+    expect(createTl.body.user.role).toBe('team_leader');
+    expect(createTl.body.user.subRole).toBe('Team Leader Customer Experience');
+
+    const tlLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'tl_cx', password: 'password123' });
+    expect(tlLogin.status).toBe(200);
+    expect(tlLogin.body.user.role).toBe('team_leader');
+    const tlToken = tlLogin.body.token as string;
+
+    const tlUsersBlocked = await request(app)
+      .get('/api/users')
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(tlUsersBlocked.status).toBe(403);
+
+    const tlSheetsBlocked = await request(app)
+      .post('/api/spreadsheets')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({
+        url: 'https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit#gid=0',
+      });
+    expect(tlSheetsBlocked.status).toBe(403);
   });
 });

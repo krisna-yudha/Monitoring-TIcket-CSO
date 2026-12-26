@@ -10,9 +10,10 @@ import type { UserRole } from '../types/domain.js';
 
 const VALID_USERNAME_RE = /^[a-zA-Z0-9._-]{3,50}$/;
 const DEFAULT_AGENT_SUB_ROLE = 'Agent Customer Experience';
+const DEFAULT_TEAM_LEADER_SUB_ROLE = 'Team Leader Customer Experience';
 
 function isValidRole(value: unknown): value is UserRole {
-  return value === 'admin' || value === 'cso' || value === 'agent';
+  return value === 'admin' || value === 'cso' || value === 'agent' || value === 'team_leader';
 }
 
 function parseSubRoleInput(raw: unknown): { ok: true; value: string | null } | { ok: false } {
@@ -65,7 +66,11 @@ export function createUserRoutes(userRepo: UserRepository, config: ServerConfig)
       }
 
       const subRole =
-        role === 'agent' ? parsedSubRole.value ?? DEFAULT_AGENT_SUB_ROLE : parsedSubRole.value;
+        role === 'agent'
+          ? parsedSubRole.value ?? DEFAULT_AGENT_SUB_ROLE
+          : role === 'team_leader'
+            ? parsedSubRole.value ?? DEFAULT_TEAM_LEADER_SUB_ROLE
+            : parsedSubRole.value;
 
       if (!VALID_USERNAME_RE.test(username)) {
         res.status(400).json({
@@ -164,10 +169,13 @@ export function createUserRoutes(userRepo: UserRepository, config: ServerConfig)
         return;
       }
 
-      if (updates.role === 'agent' && updates.subRole === undefined) {
+      if ((updates.role === 'agent' || updates.role === 'team_leader') && updates.subRole === undefined) {
         const existingUser = await userRepo.findById(id);
         if (existingUser && !existingUser.subRole) {
-          updates.subRole = DEFAULT_AGENT_SUB_ROLE;
+          updates.subRole =
+            updates.role === 'team_leader'
+              ? DEFAULT_TEAM_LEADER_SUB_ROLE
+              : DEFAULT_AGENT_SUB_ROLE;
         }
       }
 
