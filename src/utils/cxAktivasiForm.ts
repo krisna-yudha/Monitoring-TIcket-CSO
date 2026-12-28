@@ -13,6 +13,7 @@ import {
   mapRawSbuToGformSbu,
 } from './cxGangguanForm';
 import { isEncryptedIcrmValue } from './cxLabels';
+import { normalizeCallbackForPayload } from './cxCallbackSchedule';
 
 export {
   GANGGUAN_NS_FOLLOWUP_OPTIONS as AKTIVASI_NS_FOLLOWUP_OPTIONS,
@@ -492,7 +493,7 @@ export function deriveAktivasiSubmissionPayload(
     callStatus: options.callStatus,
     discrepancyReason,
     agentNotes: agentNotesParts.join(' • '),
-    callbackAt: options.callStatus === 'callback' ? options.callbackAt || null : null,
+    callbackAt: options.callStatus === 'callback' ? normalizeCallbackForPayload(options.callbackAt) : null,
     formAnswers: sanitized,
   };
 }

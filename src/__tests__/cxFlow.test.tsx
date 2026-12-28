@@ -2725,4 +2725,139 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       expect(screen.queryByRole('link', { name: /Distribution/i })).not.toBeInTheDocument();
     });
   });
+
+  it('supports keyboard-typed callback schedule, quick presets, optional calendar date pick, and validation in KETERANGAN form', async () => {
+    const cbBatch: CxBatchRecord = {
+      ...sampleBatch,
+      id: 'cxb_cb_ui',
+      batchName: 'Batch Callback UI',
+      columns: [
+        { key: 'col_0', label: 'Sumber Data', rawLabel: 'Sumber Data', index: 0, isUnnamed: false },
+        { key: 'col_1', label: 'idTiket', rawLabel: 'idTiket', index: 1, isUnnamed: false },
+        { key: 'col_2', label: 'idPelanggan', rawLabel: 'idPelanggan', index: 2, isUnnamed: false },
+        { key: 'col_3', label: 'namaPelanggan', rawLabel: 'namaPelanggan', index: 3, isUnnamed: false },
+        { key: 'col_4', label: 'teleponhp', rawLabel: 'teleponhp', index: 4, isUnnamed: false },
+        { key: 'col_5', label: 'namaKelompok', rawLabel: 'namaKelompok', index: 5, isUnnamed: false },
+        { key: 'col_6', label: 'namasbu', rawLabel: 'namasbu', index: 6, isUnnamed: false },
+      ],
+    };
+    const gangguanTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_cb_ui',
+      batchId: 'cxb_cb_ui',
+      ticketNo: 'RPHCB01',
+      customerName: 'DELYANTI SABAM ADELEYDA',
+      sourceCategory: 'GANGGUAN',
+      assignedToName: 'Rina CX',
+      cells: {
+        col_0: 'List Ticketing',
+        col_1: 'RPHCB01',
+        col_2: '31199099',
+        col_3: 'DELYANTI SABAM ADELEYDA',
+        col_4: '08123456789',
+        col_5: 'GANGGUAN',
+        col_6: 'JAWA BAGIAN BARAT',
+      },
+      rowNumber: 1,
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [cbBatch] });
+    vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [gangguanTicket],
+      totalItems: 1,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+      statusCounts: { pending: 1, callback: 0, completed: 0, disconnected: 0 },
+    });
+    const submitSpy = vi.spyOn(apiClient, 'cxSubmitTicketForm').mockResolvedValue({
+      ticket: {
+        ...gangguanTicket,
+        callStatus: 'callback',
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        callbackAt: '2026-12-30T14:30',
+        formSubmittedAt: now,
+      },
+    });
+
+    renderAgentAt('/bucket', readyAgentUser);
+
+    await waitFor(() => {
+      expect(screen.getAllByText('RPHCB01').length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(
+      within(screen.getByRole('row', { name: /RPHCB01/i })).getByRole('button', {
+        name: /^Call Terhubung$/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Form Call Terhubung — Gangguan/i)).toBeInTheDocument();
+      expect(screen.getByText(/Bagian 3: Greeting/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('radio', { name: /^Benar/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 4: Nama Responder Benar/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Cut Off$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 26: STATUS/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('radio', { name: /^Tidak lengkap$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lanjut$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bagian 27: KETERANGAN/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Status Antrean Bucket/i)).toHaveValue('callback');
+    });
+
+    const cbInput = screen.getByLabelText(/Jadwal Follow-Up \/ Callback/i) as HTMLInputElement;
+    expect(cbInput.type).toBe('text');
+
+    fireEvent.change(screen.getByLabelText(/Masukkan keterangan tambahan/i), {
+      target: { value: 'Minta dihubungi ulang siang hari' },
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Tidak perlu tindak lanjut NS/i }));
+
+    // Incomplete manual input blocks submit with clear Indonesian format hint
+    fireEvent.change(cbInput, { target: { value: '29/12' } });
+    fireEvent.click(screen.getByRole('button', { name: /Simpan Form Konfirmasi/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/dd\/mm\/yyyy hh:mm/i);
+    });
+    expect(submitSpy).not.toHaveBeenCalled();
+
+    // Quick preset fills readable schedule + Clear button removes it
+    fireEvent.click(screen.getByRole('button', { name: /^Besok 14:00$/i }));
+    expect(cbInput.value).toMatch(/^\d{2}\/\d{2}\/\d{4} 14:00$/);
+    fireEvent.click(screen.getByRole('button', { name: /Hapus jadwal callback/i }));
+    expect(cbInput.value).toBe('');
+
+    // Calendar date picker updates date while retaining existing typed time or defaulting 09:00
+    fireEvent.change(cbInput, { target: { value: '29/12/2026 14:30' } });
+    fireEvent.change(screen.getByLabelText(/Kalender tanggal callback/i), {
+      target: { value: '2026-12-30' },
+    });
+    expect(cbInput.value).toBe('30/12/2026 14:30');
+
+    // Direct keyboard digits entry gets auto-formatted and normalized to YYYY-MM-DDTHH:mm on submit
+    fireEvent.change(cbInput, { target: { value: '301220261545' } });
+    expect(cbInput.value).toBe('30/12/2026 15:45');
+
+    fireEvent.click(screen.getByRole('button', { name: /Simpan Form Konfirmasi/i }));
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith(
+        'cxt_cb_ui',
+        expect.objectContaining({
+          callStatus: 'callback',
+          callbackAt: '2026-12-30T15:45',
+        }),
+      );
+    });
+  });
 });

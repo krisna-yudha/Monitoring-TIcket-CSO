@@ -18,11 +18,12 @@ import { useCxWizardDraft } from '../../hooks/useCxWizardDraft';
 import { apiClient, ApiClientError } from '../../services/api/apiClient';
 import type {
   CxCallOutcome,
-  CxCallStatus,
   CxGangguanFormAnswers,
   CxTicketRecord,
   SpreadsheetColumn,
 } from '../../types/spreadsheet';
+import { CxBucketStatusFields } from './CxBucketStatusFields';
+import { validateCallbackScheduleInput } from '../../utils/cxCallbackSchedule';
 import {
   CxWizardStepTrail,
   formatWizardStepShortLabel,
@@ -283,6 +284,13 @@ export function CxGangguanWizardForm({
     if (finalErr) {
       setStepError(finalErr);
       return;
+    }
+    if (callStatus === 'callback') {
+      const cbErr = validateCallbackScheduleInput(callbackAt);
+      if (cbErr) {
+        setStepError(cbErr);
+        return;
+      }
     }
 
     setSaving(true);
@@ -1291,46 +1299,15 @@ export function CxGangguanWizardForm({
                 </div>
               </fieldset>
 
-              <div className="grid grid-cols-1 gap-3 border-t border-border pt-3 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor={callStatusId}
-                    className="mb-1 block text-xs font-medium text-slate-600"
-                  >
-                    Status Antrean Bucket *
-                  </label>
-                  <select
-                    id={callStatusId}
-                    disabled={!canEdit}
-                    value={callStatus}
-                    onChange={(e) => setCallStatus(e.target.value as CxCallStatus)}
-                    className="h-9.5 w-full rounded-lg border border-border bg-white px-2.5 text-xs text-text-primary focus:border-primary focus:outline-hidden disabled:bg-slate-100"
-                  >
-                    <option value="completed">Selesai</option>
-                    <option value="callback">Callback / Hubungi Ulang</option>
-                    <option value="disconnected">Tidak Terhubung (Rekap Tidak Terhubung)</option>
-                  </select>
-                </div>
-
-                {callStatus === 'callback' ? (
-                  <div>
-                    <label
-                      htmlFor={callbackId}
-                      className="mb-1 block text-xs font-medium text-slate-600"
-                    >
-                      Jadwal Follow-Up / Callback (Opsional)
-                    </label>
-                    <input
-                      id={callbackId}
-                      type="datetime-local"
-                      disabled={!canEdit}
-                      value={callbackAt}
-                      onChange={(e) => setCallbackAt(e.target.value)}
-                      className="h-9.5 w-full rounded-lg border border-border bg-white px-2.5 text-xs text-text-primary focus:border-primary focus:outline-hidden disabled:bg-slate-100"
-                    />
-                  </div>
-                ) : null}
-              </div>
+              <CxBucketStatusFields
+                callStatusId={callStatusId}
+                callbackId={callbackId}
+                callStatus={callStatus}
+                onCallStatusChange={setCallStatus}
+                callbackAt={callbackAt}
+                onCallbackAtChange={setCallbackAt}
+                disabled={!canEdit}
+              />
             </div>
           ) : null}
         </div>

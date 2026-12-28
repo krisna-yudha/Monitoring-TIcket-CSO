@@ -7,6 +7,7 @@ import type {
   SpreadsheetColumn,
 } from '../types/spreadsheet';
 import { formatSafeCustomerName, isMaskedPhoneValue } from './cxLabels';
+import { normalizeCallbackForPayload } from './cxCallbackSchedule';
 
 export type GangguanSectionId =
   | 'sec_1'
@@ -581,7 +582,7 @@ export function deriveGangguanSubmissionPayload(
     callStatus: options.callStatus,
     discrepancyReason,
     agentNotes: cleanedAnswers.keteranganTambahan?.trim() || null,
-    callbackAt: options.callStatus === 'callback' ? options.callbackAt.trim() || null : null,
+    callbackAt: options.callStatus === 'callback' ? normalizeCallbackForPayload(options.callbackAt) : null,
     formAnswers: cleanedAnswers,
   };
 }
