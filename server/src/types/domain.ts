@@ -159,11 +159,96 @@ export interface CxEliminationFilterRule {
   reason?: string;
 }
 
+export interface CxSamplingConfig {
+  enabled: boolean;
+  sbuColumnKey?: string | null;
+  seed?: string;
+  aktivasiTargets: Record<string, number>;
+  gangguanTargets: Record<string, number>;
+}
+
 export interface CxEliminationConfig {
   dedupeByKeys: string[];
   requiredNonEmptyKeys: string[];
   filterMode: 'eliminate_matching' | 'keep_only_matching';
   filterRules: CxEliminationFilterRule[];
+  samplingConfig?: CxSamplingConfig;
+}
+
+export interface CxSamplingRowSummary {
+  sbu: string;
+  gangguanAvailable: number;
+  gangguanTarget: number;
+  gangguanSelected: number;
+  aktivasiAvailable: number;
+  aktivasiTarget: number;
+  aktivasiSelected: number;
+  totalAvailable: number;
+  totalTarget: number;
+  totalSelected: number;
+}
+
+export interface CxSamplingSummary {
+  enabled: boolean;
+  sbuColumnKey: string | null;
+  sbuColumnLabel: string | null;
+  rows: CxSamplingRowSummary[];
+  totals: Omit<CxSamplingRowSummary, 'sbu'>;
+}
+
+export interface CxSbuTargetRowConfig {
+  sbu: string;
+  hcCount: number;
+  aktivasiTargetSampling: number;
+  gangguanTargetSampling: number;
+  aktivasiTargetSuccessCall: number;
+  gangguanTargetSuccessCall: number;
+  combinedTargetSuccessCall: number;
+}
+
+export interface CxSbuTargetConfig {
+  myIconBaselineConnected: number;
+  rows: CxSbuTargetRowConfig[];
+  updatedAt?: string;
+}
+
+export interface CxDashboardSbuRow {
+  sbu: string;
+  hcCount: number;
+  hcPct: number;
+  targetSampling: number;
+  pencapaianCall: number;
+  targetSuccessCall: number;
+  pencapaianSuccessCall: number;
+  successCallPct: number;
+}
+
+export interface CxDashboardSbuSection {
+  targetHarian: number;
+  targetSuccessCall: number;
+  totalHc: number;
+  rows: CxDashboardSbuRow[];
+  totals: Omit<CxDashboardSbuRow, 'sbu'>;
+}
+
+export interface CxMyIconDailyPoint {
+  dateKey: string;
+  label: string;
+  dailyConnected: number;
+  dailyMyIconAdded?: number;
+  cumulativeConnected: number;
+  myIconSatisfied?: number;
+  myIconUnsatisfied?: number;
+}
+
+export interface CxMyIconTrendSummary {
+  baselineConnected: number;
+  totalNewConnected: number;
+  totalCallConnected?: number;
+  totalSatisfied?: number;
+  totalUnsatisfied?: number;
+  currentAccumulation: number;
+  points: CxMyIconDailyPoint[];
 }
 
 export interface CxBatchRecord {
@@ -357,6 +442,13 @@ export interface CxDashboardSummary {
     tidakSesuai: number;
   };
   agents: CxAgentStatus[];
+  sbuTargets?: CxSbuTargetConfig;
+  sbuReport?: {
+    aktivasi: CxDashboardSbuSection;
+    gangguan: CxDashboardSbuSection;
+    combined: CxDashboardSbuSection;
+  };
+  myIconTrend?: CxMyIconTrendSummary;
 }
 
 export type CxAgentActivityEventType = 'login' | 'on_duty' | 'end_shift' | 'logout';

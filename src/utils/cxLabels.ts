@@ -285,7 +285,9 @@ export function extractBucketTicketSnippet(
       pick(['namasbu', 'sbu']),
     ]);
     const dateLabel =
-      pick(['tanggalaktivasi', 'tanggalpermohonan', 'tanggal']) || ticket.sourceDate || '';
+      pick(['tanggaldisposisipersonil', 'tanggalaktivasi', 'tanggalpermohonan', 'tanggal']) ||
+      ticket.sourceDate ||
+      '';
     return { summaryLine, areaLabel, dateLabel };
   }
 
@@ -347,8 +349,13 @@ export function extractTicketBasicInfo(
       'Tanggal',
       joinUnique(
         [
+          pick(['tanggaldisposisipersonil'])
+            ? `Disposisi: ${pick(['tanggaldisposisipersonil'])}`
+            : '',
           pick(['tanggalpermohonan']) ? `Mohon: ${pick(['tanggalpermohonan'])}` : '',
-          pick(['tanggalaktivasi', 'tanggal']) ? `Aktivasi: ${pick(['tanggalaktivasi', 'tanggal'])}` : '',
+          pick(['tanggalaktivasi', 'tanggal'])
+            ? `Aktivasi: ${pick(['tanggalaktivasi', 'tanggal'])}`
+            : '',
         ],
         ' | ',
       ),

@@ -17,6 +17,8 @@ import type {
   CxEliminationPreset,
   CxGangguanFormAnswers,
   CxReassignMode,
+  CxSamplingSummary,
+  CxSbuTargetConfig,
   CxServiceType,
   CxTicketRecord,
   DashboardMonitoringConfig,
@@ -156,7 +158,9 @@ export interface CxUploadPreviewResponse {
     totalRows: number;
     eligibleCount: number;
     eliminatedCount: number;
+    autoEliminatedRedundantCount?: number;
   };
+  samplingSummary?: CxSamplingSummary;
   totalRows: number;
   previewRows: Array<{ rowNumber: number; cells: Record<string, string> }>;
   uniqueValues: Record<string, string[]>;
@@ -448,7 +452,11 @@ export const apiClient = {
       body: JSON.stringify({ isOnDuty }),
     });
   },
-  cxPreviewUpload(files: File | File[], sheetNames?: string[]) {
+  cxPreviewUpload(
+    files: File | File[],
+    sheetNames?: string[],
+    eliminationConfig?: CxEliminationConfig,
+  ) {
     const form = new FormData();
     const fileList = Array.isArray(files) ? files : [files];
     for (const file of fileList) {
@@ -456,6 +464,9 @@ export const apiClient = {
     }
     if (sheetNames && sheetNames.length > 0) {
       form.append('sheetNames', JSON.stringify(sheetNames));
+    }
+    if (eliminationConfig) {
+      form.append('eliminationConfig', JSON.stringify(eliminationConfig));
     }
     return requestJson<CxUploadPreviewResponse>('/api/cx/upload/preview', {
       method: 'POST',
@@ -542,11 +553,27 @@ export const apiClient = {
       batch: CxBatchRecord;
       assignedCount: number;
       remainingUnassignedCount: number;
+      autoEliminatedCount?: number;
       breakdown: Array<{ agentId: string; agentName: string; count: number }>;
     }>(`/api/cx/batches/${encodeURIComponent(batchId)}/distribute`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+  cxDeleteTicket(ticketId: string) {
+    return requestJson<{ deletedCount: number; deletedIds: string[] }>(
+      `/api/cx/tickets/${encodeURIComponent(ticketId)}`,
+      { method: 'DELETE' },
+    );
+  },
+  cxBulkDeleteTickets(ticketIds: string[]) {
+    return requestJson<{ deletedCount: number; deletedIds: string[] }>(
+      '/api/cx/tickets/bulk-delete',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ticketIds }),
+      },
+    );
   },
   cxReassignTicket(
     ticketId: string,
@@ -598,6 +625,15 @@ export const apiClient = {
     return requestJson<{ summary: CxDashboardSummary }>(
       `/api/cx/dashboard${qs ? `?${qs}` : ''}`,
     );
+  },
+  cxGetSbuTargets() {
+    return requestJson<{ config: CxSbuTargetConfig }>('/api/cx/sbu-targets');
+  },
+  cxUpdateSbuTargets(config: CxSbuTargetConfig) {
+    return requestJson<{ config: CxSbuTargetConfig }>('/api/cx/sbu-targets', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    });
   },
   cxListAgentLogs(params?: {
     agentUserId?: string;

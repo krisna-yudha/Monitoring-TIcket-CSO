@@ -10,6 +10,10 @@ import { apiClient } from '../services/api/apiClient';
 import type { SpreadsheetDataSource } from '../services/spreadsheet';
 import type { AuthUser, CxBatchRecord, CxTicketRecord } from '../types/spreadsheet';
 import { formatCxUploadDateLabel } from '../utils/cxLabels';
+import {
+  CX_MANDATORY_SBU_SEEDS,
+  buildDefaultSbuTargetConfig,
+} from '../utils/cxSbuTargets';
 
 const now = new Date().toISOString();
 
@@ -863,6 +867,20 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       { key: 'col_8', label: 'statuspa', rawLabel: 'statuspa', index: 8, isUnnamed: false },
       { key: 'col_9', label: 'isiLaporan', rawLabel: 'isiLaporan', index: 9, isUnnamed: false },
       { key: 'col_10', label: 'idInsiden', rawLabel: 'idInsiden', index: 10, isUnnamed: false },
+      {
+        key: 'col_11',
+        label: 'tanggaldisposisipersonil',
+        rawLabel: 'tanggaldisposisipersonil',
+        index: 11,
+        isUnnamed: false,
+      },
+      {
+        key: 'col_12',
+        label: 'tanggalaktivasi',
+        rawLabel: 'tanggalaktivasi',
+        index: 12,
+        isUnnamed: false,
+      },
     ];
     const combinedBatch: CxBatchRecord = {
       ...sampleBatch,
@@ -879,6 +897,7 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       customerName: encryptedHex,
       customerPhone: '+62020000007***',
       sourceCategory: 'AKTIVASI',
+      sourceDate: '2026-12-29 11:39',
       cells: {
         col_0: 'Installation List',
         col_1: 'A12122612220018',
@@ -891,6 +910,8 @@ describe('Customer Experience (CX) Frontend Flows', () => {
         col_8: 'done',
         col_9: '',
         col_10: '',
+        col_11: '2026-12-22 15:25:25',
+        col_12: '2026-12-29 11:39',
       },
     };
 
@@ -905,11 +926,13 @@ describe('Customer Experience (CX) Frontend Flows', () => {
 
     renderAgentAt('/bucket', readyAgentUser);
 
-    // Bucket row displays concise product & status snippet without PII/ciphertext
+    // Bucket row displays concise product & status snippet and prefers tanggaldisposisipersonil for Aktivasi
     await waitFor(() => {
       expect(screen.getAllByText('A12122612220018').length).toBeGreaterThan(0);
       expect(screen.getAllByText(/ICONNET - 50 MBPS • CLOSE WON • done/i).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/2026-12-22 15:25:25/i).length).toBeGreaterThan(0);
     });
+    expect(screen.queryByText(/2026-12-29 11:39/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/0X02000000/i)).not.toBeInTheDocument();
 
     // Category filter dropdown queries backend with kategori filter
@@ -934,6 +957,7 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     // Shows activation fields cleanly
     expect(screen.getByText('A261222121004005881')).toBeInTheDocument();
     expect(screen.getByText('ICONNET - 50 MBPS')).toBeInTheDocument();
+    expect(screen.getByText(/Disposisi: 2026-12-22 15:25:25/i)).toBeInTheDocument();
     expect(screen.getByText(/\+62020000007\*\*\* \(tersamarkan\)/i)).toBeInTheDocument();
 
     // Does NOT display raw encrypted hex, empty Gangguan columns, full Excel dump, or broken Call link
@@ -2859,5 +2883,417 @@ describe('Customer Experience (CX) Frontend Flows', () => {
         }),
       );
     });
+  });
+
+  it('displays SBU target/achievement tables, customizable SBU targets, MyICON+ combo chart, and SBU sampling preview', async () => {
+    const defaultCfg = buildDefaultSbuTargetConfig();
+    const makeRows = (mode: 'aktivasi' | 'gangguan' | 'combined') =>
+      CX_MANDATORY_SBU_SEEDS.map((s) => {
+        const sampling = mode === 'combined' ? s.targetSampling * 2 : s.targetSampling;
+        const call = s.sbu === 'Bali dan Nusa Tenggara' ? (mode === 'combined' ? 24 : mode === 'aktivasi' ? 14 : 10) : 0;
+        const succ = s.sbu === 'Bali dan Nusa Tenggara' ? (mode === 'combined' ? 9 : mode === 'aktivasi' ? 8 : 1) : 0;
+        return {
+          sbu: s.sbu,
+          hcCount: s.hcCount,
+          hcPct: Math.round((s.hcCount / 522741) * 100),
+          targetSampling: sampling,
+          pencapaianCall: call,
+          targetSuccessCall: s.targetSuccessCall,
+          pencapaianSuccessCall: succ,
+          successCallPct: call > 0 ? Math.round((succ / call) * 100) : 0,
+        };
+      });
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [sampleBatch] });
+    vi.spyOn(apiClient, 'cxGetDashboard').mockResolvedValue({
+      summary: {
+        totalUploaded: 400,
+        totalEligible: 400,
+        totalEliminated: 0,
+        totalUnassigned: 0,
+        totalDistributed: 400,
+        pendingCount: 376,
+        callbackCount: 0,
+        completedCount: 24,
+        disconnectedCount: 0,
+        sesuaiCount: 9,
+        tidakSesuaiCount: 0,
+        keluhanStats: { total: 10, completed: 1, sesuai: 1, tidakSesuai: 0 },
+        newActivationStats: { total: 14, completed: 8, sesuai: 8, tidakSesuai: 0 },
+        agents: [],
+        sbuTargets: defaultCfg,
+        sbuReport: {
+          combined: {
+            targetHarian: 400,
+            targetSuccessCall: 27,
+            totalHc: 522741,
+            rows: makeRows('combined'),
+            totals: {
+              hcCount: 522741,
+              hcPct: 100,
+              targetSampling: 400,
+              pencapaianCall: 24,
+              targetSuccessCall: 27,
+              pencapaianSuccessCall: 9,
+              successCallPct: 38,
+            },
+          },
+          aktivasi: {
+            targetHarian: 200,
+            targetSuccessCall: 27,
+            totalHc: 522741,
+            rows: makeRows('aktivasi'),
+            totals: {
+              hcCount: 522741,
+              hcPct: 100,
+              targetSampling: 200,
+              pencapaianCall: 14,
+              targetSuccessCall: 27,
+              pencapaianSuccessCall: 8,
+              successCallPct: 57,
+            },
+          },
+          gangguan: {
+            targetHarian: 200,
+            targetSuccessCall: 27,
+            totalHc: 522741,
+            rows: makeRows('gangguan'),
+            totals: {
+              hcCount: 522741,
+              hcPct: 100,
+              targetSampling: 200,
+              pencapaianCall: 10,
+              targetSuccessCall: 27,
+              pencapaianSuccessCall: 1,
+              successCallPct: 10,
+            },
+          },
+        },
+        myIconTrend: {
+          baselineConnected: 0,
+          totalCallConnected: 24,
+          totalNewConnected: 6,
+          totalSatisfied: 18,
+          totalUnsatisfied: 2,
+          currentAccumulation: 6,
+          points: [
+            { dateKey: '2026-12-23', label: '23/12/2026', dailyConnected: 10, dailyMyIconAdded: 1, cumulativeConnected: 1, myIconSatisfied: 8, myIconUnsatisfied: 1 },
+            { dateKey: '2026-12-24', label: '24/12/2026', dailyConnected: 9, dailyMyIconAdded: 4, cumulativeConnected: 5, myIconSatisfied: 6, myIconUnsatisfied: 0 },
+            { dateKey: '2026-12-27', label: '27/12/2026', dailyConnected: 5, dailyMyIconAdded: 1, cumulativeConnected: 6, myIconSatisfied: 4, myIconUnsatisfied: 1 },
+          ],
+        },
+      },
+    });
+    const updateTargetsSpy = vi
+      .spyOn(apiClient, 'cxUpdateSbuTargets')
+      .mockResolvedValue({ config: { ...defaultCfg, myIconBaselineConnected: 2250 } });
+
+    const dashView = renderAgentAt('/', teamLeaderUser);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Rekap Target & Pencapaian SBU — AKTIVASI & GANGGUAN/i),
+      ).toBeInTheDocument();
+      expect(screen.getByText('Target Sampling: 400')).toBeInTheDocument();
+      expect(screen.getByText('Target Success Call: 27')).toBeInTheDocument();
+      expect(screen.getByText('Total HC: 522.741')).toBeInTheDocument();
+      expect(screen.getAllByText('38%').length).toBeGreaterThan(0);
+      expect(
+        screen.getByRole('img', {
+          name: /Grafik kombinasi harian dan akumulasi akun MyICON\+ terhubung/i,
+        }),
+      ).toBeInTheDocument();
+      expect(screen.getByText('Jumlah Akun Pelanggan Terhubung')).toBeInTheDocument();
+      expect(screen.getByText('Akumulasi Akun Pelanggan Terhubung')).toBeInTheDocument();
+      expect(screen.getByText(/Total call terhubung:/i)).toBeInTheDocument();
+      expect(screen.getByText(/Terhubung MyICON\+ \(form\):/i)).toBeInTheDocument();
+      expect(
+        screen.getByRole('img', {
+          name: /Grafik batang berkelompok pelanggan terhubung, puas, dan tidak puas MyICON\+/i,
+        }),
+      ).toBeInTheDocument();
+      expect(screen.getByText('Jumlah pelanggan yang terhubung')).toBeInTheDocument();
+      expect(screen.getByText('Puas Menggunakan MyIcon+')).toBeInTheDocument();
+      expect(screen.getByText('Tidak Puas Menggunakan MyIcon+')).toBeInTheDocument();
+    });
+
+    // Switch across Aktivasi & Gangguan SBU tabs cleanly
+    fireEvent.click(screen.getByRole('button', { name: /^Aktivasi$/i }));
+    expect(screen.getByText(/Rekap Target & Pencapaian SBU — AKTIVASI$/i)).toBeInTheDocument();
+    expect(screen.getByText('Target Sampling: 200')).toBeInTheDocument();
+    expect(screen.getAllByText('57%').length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Gangguan$/i }));
+    expect(screen.getByText(/Rekap Target & Pencapaian SBU — GANGGUAN$/i)).toBeInTheDocument();
+    expect(screen.getAllByText('10%').length).toBeGreaterThan(0);
+
+    // Customize SBU Targets & Baseline MyICON+
+    fireEvent.click(screen.getByRole('button', { name: /Atur Target SBU/i }));
+    const targetDialog = await screen.findByRole('dialog', {
+      name: /Atur Target SBU dan Akumulasi MyICON\+/i,
+    });
+    fireEvent.change(
+      within(targetDialog).getByLabelText(/Akumulasi Awal Akun Pelanggan Terhubung MyICON\+/i),
+      { target: { value: '2250' } },
+    );
+    fireEvent.click(within(targetDialog).getByRole('button', { name: /Simpan Target SBU/i }));
+    await waitFor(() => {
+      expect(updateTargetsSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ myIconBaselineConnected: 2250 }),
+      );
+    });
+    dashView.unmount();
+
+    // Test Upload & Eliminasi SBU sampling breakdown, preview filtering & re-random
+    vi.spyOn(apiClient, 'cxListPresets').mockResolvedValue({ presets: [] });
+    const previewSamplingSpy = vi.spyOn(apiClient, 'cxPreviewUpload').mockResolvedValue({
+      fileName: 'InstallationList.xls + ListTicketingRetail.xls',
+      sheetNames: ['Sheet1', 'Sheet1'],
+      activeSheetName: 'Combined (2 Files)',
+      columns: [
+        { key: 'col_0', label: 'Sumber Data', rawLabel: 'Sumber Data', index: 0, isUnnamed: false },
+        { key: 'col_1', label: 'No Tiket / Permohonan', rawLabel: 'No Tiket / Permohonan', index: 1, isUnnamed: false },
+        { key: 'col_8', label: 'SBU', rawLabel: 'SBU', index: 8, isUnnamed: false },
+      ],
+      suggestedMapping: { ticketNoKey: 'col_1' },
+      suggestedEliminationConfig: {
+        dedupeByKeys: [],
+        requiredNonEmptyKeys: [],
+        filterMode: 'eliminate_matching',
+        filterRules: [],
+        samplingConfig: {
+          enabled: true,
+          sbuColumnKey: 'col_8',
+          seed: 'seed_initial',
+          aktivasiTargets: Object.fromEntries(
+            CX_MANDATORY_SBU_SEEDS.map((s) => [s.sbu, s.targetSampling]),
+          ),
+          gangguanTargets: Object.fromEntries(
+            CX_MANDATORY_SBU_SEEDS.map((s) => [s.sbu, s.targetSampling]),
+          ),
+        },
+      },
+      suggestedEliminationSummary: { totalRows: 750, eligibleCount: 400, eliminatedCount: 350 },
+      samplingSummary: {
+        enabled: true,
+        sbuColumnKey: 'col_8',
+        sbuColumnLabel: 'SBU',
+        rows: CX_MANDATORY_SBU_SEEDS.map((s) => ({
+          sbu: s.sbu,
+          gangguanAvailable: 35,
+          gangguanTarget: s.targetSampling,
+          gangguanSelected: s.targetSampling,
+          aktivasiAvailable: 40,
+          aktivasiTarget: s.targetSampling,
+          aktivasiSelected: s.targetSampling,
+          totalAvailable: 75,
+          totalTarget: s.targetSampling * 2,
+          totalSelected: s.targetSampling * 2,
+        })),
+        totals: {
+          gangguanAvailable: 350,
+          gangguanTarget: 200,
+          gangguanSelected: 200,
+          aktivasiAvailable: 400,
+          aktivasiTarget: 200,
+          aktivasiSelected: 200,
+          totalAvailable: 750,
+          totalTarget: 400,
+          totalSelected: 400,
+        },
+      },
+      totalRows: 750,
+      previewRows: [
+        {
+          rowNumber: 1,
+          cells: {
+            col_0: 'List Ticketing Retail',
+            col_1: 'RPH-BALI-01',
+            col_8: 'BALI & NUSA TENGGARA',
+          },
+        },
+        {
+          rowNumber: 2,
+          cells: {
+            col_0: 'Installation List',
+            col_1: 'A-JKT-01',
+            col_8: 'JAKARTA & BANTEN',
+          },
+        },
+      ],
+      uniqueValues: {},
+    });
+
+    renderAgentAt('/upload', teamLeaderUser);
+    const f1 = new File(['a'], 'ListTicketingRetail.xls', { type: 'application/vnd.ms-excel' });
+    fireEvent.change(screen.getByLabelText(/Pilih File #1/i), { target: { files: [f1] } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Filter Sampling per SBU/i)).toBeInTheDocument();
+      expect(screen.getByText('Total Sampel: 400 / 400')).toBeInTheDocument();
+      expect(screen.getByText('RPH-BALI-01')).toBeInTheDocument();
+      expect(screen.getByText('A-JKT-01')).toBeInTheDocument();
+    });
+
+    // Filter preview by Aktivasi -> only A-JKT-01 remains visible
+    fireEvent.click(screen.getByRole('button', { name: /^Aktivasi \(200\)$/i }));
+    expect(screen.queryByText('RPH-BALI-01')).not.toBeInTheDocument();
+    expect(screen.getByText('A-JKT-01')).toBeInTheDocument();
+
+    // Expand SBU quota detail & reroll sample
+    fireEvent.click(screen.getByRole('button', { name: /Rincian & Target SBU/i }));
+    expect(screen.getByLabelText(/Kuota sampling Gangguan Jakarta dan Banten/i)).toHaveValue(25);
+
+    fireEvent.click(screen.getByRole('button', { name: /Acak Ulang Sampel/i }));
+    await waitFor(() => {
+      expect(previewSamplingSpy).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('supports single-row and multi-select bulk ticket deletion in Bucket Saya with compact actions', async () => {
+    const readyAgent: AuthUser = {
+      ...agentUser,
+      isOnDuty: true,
+    };
+
+    let currentTickets: CxTicketRecord[] = [
+      { ...sampleTicket, id: 'cxt_del_1', ticketNo: 'TKT-DEL-101', cells: { ...sampleTicket.cells, col_0: 'TKT-DEL-101' } },
+      { ...sampleTicket, id: 'cxt_del_2', rowNumber: 2, ticketNo: 'TKT-DEL-102', cells: { ...sampleTicket.cells, col_0: 'TKT-DEL-102' } },
+      { ...sampleTicket, id: 'cxt_del_3', rowNumber: 3, ticketNo: 'TKT-DEL-103', cells: { ...sampleTicket.cells, col_0: 'TKT-DEL-103' } },
+    ];
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [sampleBatch] });
+    vi.spyOn(apiClient, 'cxQueryTickets').mockImplementation(async () => ({
+      items: currentTickets,
+      totalItems: currentTickets.length,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+      statusCounts: {
+        pending: currentTickets.length,
+        callback: 0,
+        completed: 0,
+        disconnected: 0,
+      },
+    }));
+
+    const deleteSingleSpy = vi
+      .spyOn(apiClient, 'cxDeleteTicket')
+      .mockImplementation(async (ticketId) => {
+        currentTickets = currentTickets.filter((t) => t.id !== ticketId);
+        return { deletedCount: 1, deletedIds: [ticketId] };
+      });
+    const deleteBulkSpy = vi
+      .spyOn(apiClient, 'cxBulkDeleteTickets')
+      .mockImplementation(async (ticketIds) => {
+        currentTickets = currentTickets.filter((t) => !ticketIds.includes(t.id));
+        return { deletedCount: ticketIds.length, deletedIds: ticketIds };
+      });
+
+    renderAgentAt('/bucket', readyAgent);
+
+    const table = await screen.findByRole('table');
+    expect(within(table).getByText('TKT-DEL-101')).toBeInTheDocument();
+    expect(within(table).getAllByRole('button', { name: /^Call Terhubung$/i })).toHaveLength(3);
+
+    // 1. Single delete via compact icon button without triggering detail modal
+    fireEvent.click(within(table).getByRole('button', { name: 'Hapus tiket TKT-DEL-101' }));
+    const singleDialog = await screen.findByRole('dialog');
+    expect(within(singleDialog).getByText(/Hapus Tiket dari Bucket\?/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Informasi Dasar Tiket/i)).not.toBeInTheDocument();
+
+    fireEvent.click(within(singleDialog).getByRole('button', { name: /^Hapus$/i }));
+    await waitFor(() => {
+      expect(deleteSingleSpy).toHaveBeenCalledWith('cxt_del_1');
+    });
+    await waitFor(() => {
+      expect(within(screen.getByRole('table')).queryByText('TKT-DEL-101')).not.toBeInTheDocument();
+    });
+    expect(await screen.findByText('1 tiket dihapus dari bucket')).toBeInTheDocument();
+
+    // 2. Select all remaining tickets on page via checkbox -> contextual bulk toolbar
+    const masterCheckbox = within(screen.getByRole('table')).getByRole('checkbox', {
+      name: /Pilih semua tiket di halaman ini/i,
+    });
+    fireEvent.click(masterCheckbox);
+    expect(screen.getByText('2 tiket dipilih')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Hapus Terpilih \(2\)/i }));
+    const bulkDialog = await screen.findByRole('dialog');
+    expect(within(bulkDialog).getByText(/Hapus 2 Tiket\?/i)).toBeInTheDocument();
+    fireEvent.click(within(bulkDialog).getByRole('button', { name: /^Hapus$/i }));
+
+    await waitFor(() => {
+      expect(deleteBulkSpy).toHaveBeenCalledWith(['cxt_del_2', 'cxt_del_3']);
+    });
+    expect(await screen.findByText('2 tiket dihapus dari bucket')).toBeInTheDocument();
+  });
+
+  it('surfaces automatic redundancy elimination count in Distribution toast', async () => {
+    const adminUser: AuthUser = {
+      id: 'usr_admin_dist',
+      name: 'Admin CX',
+      username: 'admin',
+      role: 'admin',
+      subRole: null,
+      isActive: true,
+      isOnDuty: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const poolBatch: CxBatchRecord = {
+      ...sampleBatch,
+      id: 'cxb_dist_pool',
+      totalRows: 5,
+      eligibleCount: 5,
+      eliminatedCount: 0,
+      distributedCount: 0,
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [poolBatch] });
+    vi.spyOn(apiClient, 'cxGetAgents').mockResolvedValue({
+      agents: [
+        {
+          id: 'usr_agent_1',
+          name: 'Rina CX',
+          username: 'rina.cx',
+          subRole: 'Agent Customer Experience',
+          isOnDuty: true,
+          pendingCount: 0,
+          callbackCount: 0,
+          completedCount: 0,
+          disconnectedCount: 0,
+          sesuaiCount: 0,
+          tidakSesuaiCount: 0,
+          totalAssignedCount: 0,
+        },
+      ],
+    });
+    vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [],
+      totalItems: 0,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+    });
+    const distSpy = vi.spyOn(apiClient, 'cxDistributeBatch').mockResolvedValue({
+      batch: { ...poolBatch, eligibleCount: 3, eliminatedCount: 2, distributedCount: 3 },
+      assignedCount: 3,
+      remainingUnassignedCount: 0,
+      autoEliminatedCount: 2,
+      breakdown: [{ agentId: 'usr_agent_1', agentName: 'Rina CX', count: 3 }],
+    });
+
+    renderAgentAt('/agent/distribution', adminUser);
+
+    const distBtn = await screen.findByRole('button', { name: /Distribusikan \(5\)/i });
+    fireEvent.click(distBtn);
+
+    await waitFor(() => {
+      expect(distSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      await screen.findByText(/2 tiket duplikat\/sudah dikerjakan otomatis tereliminasi/i),
+    ).toBeInTheDocument();
   });
 });

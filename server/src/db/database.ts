@@ -332,6 +332,15 @@ export function createDatabaseHandle(config: ServerConfig): DatabaseHandle {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
 
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS cx_sbu_target_settings (
+        id INT PRIMARY KEY,
+        config_json LONGTEXT NOT NULL,
+        updated_by_user_id VARCHAR(64) NULL,
+        updated_at VARCHAR(40) NOT NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
     const [onDutyNoLogAgents] = await conn.query<
       Array<RowDataPacket & { id: string; name: string; username: string; updated_at: string }>
     >(

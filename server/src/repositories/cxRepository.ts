@@ -1,7 +1,18 @@
 import crypto from 'node:crypto';
-import type { Pool, RowDataPacket } from 'mysql2/promise';
+import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { chunkByByteBudget, safeRelease, safeRollback } from '../db/database.js';
-import { evaluateCxElimination } from '../services/cxEliminationService.js';
+import {
+  AUTO_REDUNDANT_ELIMINATION_REASON,
+  evaluateCxElimination,
+  extractNormalizedTicketNoFromRow,
+  normalizeCxTicketNo,
+  resolveTicketCandidateKeys,
+} from '../services/cxEliminationService.js';
+import { computeCxSbuAndMyIconAnalytics } from '../utils/cxDashboardAnalytics.js';
+import {
+  buildDefaultSbuTargetConfig,
+  normalizeSbuTargetConfig,
+} from '../utils/cxSbuTargets.js';
 import type {
   CxAgentActivityEventType,
   CxAgentActivityLog,
@@ -19,6 +30,7 @@ import type {
   CxEliminationPreset,
   CxGangguanFormAnswers,
   CxReassignMode,
+  CxSbuTargetConfig,
   CxServiceType,
   CxTicketRecord,
   SpreadsheetColumn,
@@ -626,7 +638,13 @@ export class CxRepository {
   }): Promise<CxBatchRecord> {
     const now = new Date().toISOString();
     const batchId = `cxb_${crypto.randomBytes(6).toString('hex')}`;
-    const evaluated = evaluateCxElimination(input.rows, input.columns, input.eliminationConfig);
+    const occupiedTicketNos = await this.getOccupiedTicketNos();
+    const evaluated = evaluateCxElimination(
+      input.rows,
+      input.columns,
+      input.eliminationConfig,
+      occupiedTicketNos,
+    );
 
     const dbConn = await this.pool.getConnection();
     try {
@@ -828,7 +846,13 @@ export class CxRepository {
       const unassignedInput = parsedRows
         .filter((item) => item.distributionStatus === 'unassigned')
         .map((item) => ({ rowNumber: item.rowNumber, cells: item.cells }));
-      const evaluated = evaluateCxElimination(unassignedInput, batch.columns, nextConfig);
+      const occupiedTicketNos = await this.getOccupiedTicketNos(dbConn);
+      const evaluated = evaluateCxElimination(
+        unassignedInput,
+        batch.columns,
+        nextConfig,
+        occupiedTicketNos,
+      );
       const evalByRowNum = new Map(evaluated.rows.map((e) => [e.rowNumber, e]));
 
       let eligibleCount = 0;
@@ -1028,6 +1052,63 @@ export class CxRepository {
     }));
   }
 
+  /**
+   * Returns normalized ticket numbers already active in an agent bucket
+   * or already worked, so duplicate re-uploads or re-distributions are
+   * automatically eliminated.
+   */
+  async getOccupiedTicketNos(dbConn?: PoolConnection): Promise<Set<string>> {
+    const executor = dbConn ?? this.pool;
+    const [rows] = await executor.query<Array<RowDataPacket & { ticket_no: string | null }>>(
+      `SELECT ticket_no
+       FROM cx_tickets
+       WHERE ticket_no IS NOT NULL
+         AND ticket_no <> ''
+         AND ticket_no <> '-'
+         AND is_eliminated = 0
+         AND (
+           distribution_status = 'assigned'
+           OR form_submitted_at IS NOT NULL
+           OR call_status <> 'pending'
+         )`,
+    );
+    const set = new Set<string>();
+    for (const r of rows) {
+      const normalized = normalizeCxTicketNo(r.ticket_no);
+      if (normalized) set.add(normalized);
+    }
+    return set;
+  }
+
+  private async recalculateBatchCounters(
+    dbConn: PoolConnection,
+    batchIds: string[],
+    nowIso: string,
+  ): Promise<void> {
+    const uniqueIds = Array.from(new Set(batchIds.filter(Boolean)));
+    for (const batchId of uniqueIds) {
+      await dbConn.query(
+        `UPDATE cx_batches b
+         SET total_rows = (
+               SELECT COUNT(*) FROM cx_tickets t WHERE t.batch_id = b.id
+             ),
+             eligible_count = (
+               SELECT COUNT(*) FROM cx_tickets t WHERE t.batch_id = b.id AND t.is_eliminated = 0
+             ),
+             eliminated_count = (
+               SELECT COUNT(*) FROM cx_tickets t WHERE t.batch_id = b.id AND t.is_eliminated = 1
+             ),
+             distributed_count = (
+               SELECT COUNT(*) FROM cx_tickets t
+               WHERE t.batch_id = b.id AND t.is_eliminated = 0 AND t.distribution_status = 'assigned'
+             ),
+             updated_at = ?
+         WHERE b.id = ?`,
+        [nowIso, batchId],
+      );
+    }
+  }
+
   async distributeBatchTickets(input: {
     batchId: string;
     mode: CxDistributionMode;
@@ -1039,6 +1120,7 @@ export class CxRepository {
     batch: CxBatchRecord;
     assignedCount: number;
     remainingUnassignedCount: number;
+    autoEliminatedCount: number;
     breakdown: Array<{ agentId: string; agentName: string; count: number }>;
   }> {
     await this.cleanupExpiredBatches();
@@ -1047,6 +1129,8 @@ export class CxRepository {
     const breakdown: Array<{ agentId: string; agentName: string; count: number }> = [];
     let assignedCount = 0;
     let remainingUnassignedCount = 0;
+    let autoEliminatedCount = 0;
+    let committedBeforeThrow = false;
 
     try {
       await dbConn.beginTransaction();
@@ -1058,6 +1142,9 @@ export class CxRepository {
       if (!batchRows[0]) {
         throw new CxRepositoryError(404, 'BATCH_NOT_FOUND', 'Batch upload CX tidak ditemukan.');
       }
+
+      const batchColumns = safeJsonParse<SpreadsheetColumn[]>(batchRows[0].columns_json, []);
+      const candidateTicketKeys = resolveTicketCandidateKeys(batchColumns);
 
       const [dutyAgents] = await dbConn.query<
         Array<RowDataPacket & { id: string; name: string }>
@@ -1079,8 +1166,10 @@ export class CxRepository {
         );
       }
 
-      const [ticketRows] = await dbConn.query<Array<RowDataPacket & { id: string }>>(
-        `SELECT id FROM cx_tickets
+      const [ticketRows] = await dbConn.query<
+        Array<RowDataPacket & { id: string; ticket_no: string | null; cells_json: string }>
+      >(
+        `SELECT id, ticket_no, cells_json FROM cx_tickets
          WHERE batch_id = ? AND is_eliminated = 0 AND distribution_status = 'unassigned'
          ORDER BY row_number ASC FOR UPDATE`,
         [input.batchId],
@@ -1094,7 +1183,55 @@ export class CxRepository {
         );
       }
 
-      const randomizedTickets = shuffleCryptoInPlace([...ticketRows]);
+      const occupiedTicketNos = await this.getOccupiedTicketNos(dbConn);
+      const redundantIds: string[] = [];
+      const eligiblePool: Array<{ id: string }> = [];
+      const seenPoolTicketNos = new Set<string>();
+
+      for (const row of ticketRows) {
+        let normNo = normalizeCxTicketNo(row.ticket_no);
+        if (!normNo && candidateTicketKeys.length > 0) {
+          const parsedCells = safeJsonParse<Record<string, string>>(row.cells_json, {});
+          normNo = extractNormalizedTicketNoFromRow(parsedCells, candidateTicketKeys);
+        }
+        if (normNo && (occupiedTicketNos.has(normNo) || seenPoolTicketNos.has(normNo))) {
+          redundantIds.push(row.id);
+          continue;
+        }
+        if (normNo) {
+          seenPoolTicketNos.add(normNo);
+        }
+        eligiblePool.push({ id: row.id });
+      }
+
+      autoEliminatedCount = redundantIds.length;
+      if (redundantIds.length > 0) {
+        for (let i = 0; i < redundantIds.length; i += BATCH_INSERT_SIZE) {
+          const chunk = redundantIds.slice(i, i + BATCH_INSERT_SIZE);
+          const placeholders = chunk.map(() => '?').join(', ');
+          await dbConn.query(
+            `UPDATE cx_tickets
+             SET is_eliminated = 1,
+                 elimination_reason = ?,
+                 updated_at = ?
+             WHERE id IN (${placeholders})`,
+            [AUTO_REDUNDANT_ELIMINATION_REASON, now, ...chunk],
+          );
+        }
+      }
+
+      if (eligiblePool.length === 0) {
+        await this.recalculateBatchCounters(dbConn, [input.batchId], now);
+        await dbConn.commit();
+        committedBeforeThrow = true;
+        throw new CxRepositoryError(
+          400,
+          'NO_ELIGIBLE_TICKETS',
+          `Semua ${autoEliminatedCount} tiket otomatis tereliminasi karena sudah masuk bucket atau pernah dikerjakan agent.`,
+        );
+      }
+
+      const randomizedTickets = shuffleCryptoInPlace([...eligiblePool]);
       const dispatchAgents =
         input.mode === 'round_robin' ? shuffleCryptoInPlace([...targetAgents]) : targetAgents;
 
@@ -1135,7 +1272,7 @@ export class CxRepository {
         }
       }
 
-      remainingUnassignedCount = ticketRows.length - assignedCount;
+      remainingUnassignedCount = eligiblePool.length - assignedCount;
 
       if (assignedCount === 0) {
         throw new CxRepositoryError(
@@ -1166,20 +1303,13 @@ export class CxRepository {
         }
       }
 
-      await dbConn.query(
-        `UPDATE cx_batches b
-         SET distributed_count = (
-           SELECT COUNT(*) FROM cx_tickets t
-           WHERE t.batch_id = b.id AND t.is_eliminated = 0 AND t.distribution_status = 'assigned'
-         ),
-         updated_at = ?
-         WHERE b.id = ?`,
-        [now, input.batchId],
-      );
+      await this.recalculateBatchCounters(dbConn, [input.batchId], now);
 
       await dbConn.commit();
     } catch (err) {
-      await safeRollback(dbConn);
+      if (!committedBeforeThrow) {
+        await safeRollback(dbConn);
+      }
       throw err;
     } finally {
       safeRelease(dbConn);
@@ -1194,7 +1324,100 @@ export class CxRepository {
       batch: updatedBatch,
       assignedCount,
       remainingUnassignedCount,
+      autoEliminatedCount,
       breakdown,
+    };
+  }
+
+  /** Deletes one or more bucket tickets (owner agent, Team Leader CX, or Admin) and syncs batch counters. */
+  async deleteTickets(
+    ticketIds: string[],
+    actor: { userId: string; role: UserRole },
+  ): Promise<{ deletedCount: number; deletedIds: string[] }> {
+    const uniqueIds = Array.from(new Set(ticketIds.map((id) => id.trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      throw new CxRepositoryError(
+        400,
+        'VALIDATION_ERROR',
+        'Pilih minimal 1 tiket yang akan dihapus.',
+      );
+    }
+
+    const now = new Date().toISOString();
+    const dbConn = await this.pool.getConnection();
+    const deletedIds: string[] = [];
+
+    try {
+      await dbConn.beginTransaction();
+
+      const rows: Array<
+        RowDataPacket & {
+          id: string;
+          batch_id: string;
+          assigned_to_user_id: string | null;
+        }
+      > = [];
+
+      for (let i = 0; i < uniqueIds.length; i += BATCH_INSERT_SIZE) {
+        const chunk = uniqueIds.slice(i, i + BATCH_INSERT_SIZE);
+        const placeholders = chunk.map(() => '?').join(', ');
+        const [chunkRows] = await dbConn.query<
+          Array<
+            RowDataPacket & {
+              id: string;
+              batch_id: string;
+              assigned_to_user_id: string | null;
+            }
+          >
+        >(
+          `SELECT id, batch_id, assigned_to_user_id
+           FROM cx_tickets
+           WHERE id IN (${placeholders})
+           FOR UPDATE`,
+          chunk,
+        );
+        rows.push(...chunkRows);
+      }
+
+      if (rows.length === 0) {
+        throw new CxRepositoryError(404, 'TICKET_NOT_FOUND', 'Tiket CX tidak ditemukan.');
+      }
+
+      if (actor.role !== 'admin' && actor.role !== 'team_leader') {
+        const unauthorized = rows.some((r) => r.assigned_to_user_id !== actor.userId);
+        if (unauthorized) {
+          throw new CxRepositoryError(
+            403,
+            'NOT_TICKET_OWNER',
+            'Hanya Agent CX pemilik tiket, Team Leader CX, atau Admin yang dapat menghapus tiket ini.',
+          );
+        }
+      }
+
+      const affectedBatchIds: string[] = [];
+      for (const row of rows) {
+        deletedIds.push(row.id);
+        affectedBatchIds.push(row.batch_id);
+      }
+
+      for (let i = 0; i < deletedIds.length; i += BATCH_INSERT_SIZE) {
+        const chunk = deletedIds.slice(i, i + BATCH_INSERT_SIZE);
+        const placeholders = chunk.map(() => '?').join(', ');
+        await dbConn.query(`DELETE FROM cx_tickets WHERE id IN (${placeholders})`, chunk);
+      }
+
+      await this.recalculateBatchCounters(dbConn, affectedBatchIds, now);
+      await dbConn.commit();
+    } catch (err) {
+      await safeRollback(dbConn);
+      throw err;
+    } finally {
+      safeRelease(dbConn);
+    }
+
+    return {
+      deletedCount: deletedIds.length,
+      deletedIds,
     };
   }
 
@@ -1699,6 +1922,43 @@ export class CxRepository {
     return updated;
   }
 
+  async getSbuTargetConfig(): Promise<CxSbuTargetConfig> {
+    const [rows] = await this.pool.query<
+      Array<RowDataPacket & { config_json: string; updated_at: string }>
+    >('SELECT config_json, updated_at FROM cx_sbu_target_settings WHERE id = 1 LIMIT 1');
+    const row = rows[0];
+    if (!row) {
+      return buildDefaultSbuTargetConfig();
+    }
+    const parsed = safeJsonParse<Record<string, unknown>>(row.config_json, {});
+    return normalizeSbuTargetConfig({ ...parsed, updatedAt: row.updated_at });
+  }
+
+  async updateSbuTargetConfig(
+    rawConfig: unknown,
+    actorUserId?: string | null,
+  ): Promise<CxSbuTargetConfig> {
+    const now = new Date().toISOString();
+    const normalized = normalizeSbuTargetConfig(rawConfig);
+    const persisted: CxSbuTargetConfig = {
+      myIconBaselineConnected: normalized.myIconBaselineConnected,
+      rows: normalized.rows,
+      updatedAt: now,
+    };
+
+    await this.pool.query(
+      `INSERT INTO cx_sbu_target_settings (id, config_json, updated_by_user_id, updated_at)
+       VALUES (1, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         config_json = VALUES(config_json),
+         updated_by_user_id = VALUES(updated_by_user_id),
+         updated_at = VALUES(updated_at)`,
+      [JSON.stringify(persisted), actorUserId ?? null, now],
+    );
+
+    return persisted;
+  }
+
   async getDashboardSummary(filters?: {
     batchId?: string;
     dateFrom?: string;
@@ -1714,16 +1974,18 @@ export class CxRepository {
     }
     if (filters?.dateFrom) {
       clauses.push('created_at >= ?');
-      params.push(filters.dateFrom);
+      params.push(parseWibDateBound(filters.dateFrom, 'start'));
     }
     if (filters?.dateTo) {
-      const endBound =
-        filters.dateTo.length === 10 ? `${filters.dateTo}T23:59:59.999Z` : filters.dateTo;
       clauses.push('created_at <= ?');
-      params.push(endBound);
+      params.push(parseWibDateBound(filters.dateTo, 'end'));
     }
 
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const eligibleWhereSql =
+      clauses.length > 0
+        ? `WHERE is_eliminated = 0 AND ${clauses.join(' AND ')}`
+        : 'WHERE is_eliminated = 0';
 
     const [aggRows] = await this.pool.query<Array<RowDataPacket & Record<string, unknown>>>(
       `SELECT
@@ -1751,8 +2013,66 @@ export class CxRepository {
       params,
     );
 
+    const [agents, targetConfig, [eligibleTicketRows], [batchColRows]] = await Promise.all([
+      this.listAgentStatuses(filters),
+      this.getSbuTargetConfig(),
+      this.pool.query<
+        Array<
+          RowDataPacket & {
+            batch_id: string;
+            cells_json: string;
+            is_eliminated: number;
+            distribution_status: 'unassigned' | 'assigned';
+            call_status: CxCallStatus;
+            service_type: CxServiceType | null;
+            call_outcome: CxCallOutcome | null;
+            source_category: string | null;
+            form_answers_json: string | null;
+            form_submitted_at: string | null;
+            form_updated_at: string | null;
+            updated_at: string;
+          }
+        >
+      >(
+        `SELECT batch_id, cells_json, is_eliminated, distribution_status, call_status,
+                service_type, call_outcome, source_category, form_answers_json,
+                form_submitted_at, form_updated_at, updated_at
+         FROM cx_tickets
+         ${eligibleWhereSql}`,
+        params,
+      ),
+      this.pool.query<Array<RowDataPacket & { id: string; columns_json: string }>>(
+        'SELECT id, columns_json FROM cx_batches',
+      ),
+    ]);
+
+    const columnsByBatchId = new Map<string, SpreadsheetColumn[]>();
+    for (const b of batchColRows) {
+      columnsByBatchId.set(b.id, safeJsonParse<SpreadsheetColumn[]>(b.columns_json, []));
+    }
+
+    const analytics = computeCxSbuAndMyIconAnalytics({
+      tickets: eligibleTicketRows.map((r) => ({
+        batchId: r.batch_id,
+        cells: safeJsonParse<Record<string, string>>(r.cells_json, {}),
+        isEliminated: Boolean(r.is_eliminated),
+        distributionStatus: r.distribution_status,
+        callStatus: r.call_status,
+        serviceType: r.service_type,
+        callOutcome: r.call_outcome,
+        sourceCategory: r.source_category,
+        formAnswers: safeJsonParse<CxGangguanFormAnswers | null>(r.form_answers_json ?? null, null),
+        formSubmittedAt: r.form_submitted_at,
+        formUpdatedAt: r.form_updated_at,
+        updatedAt: r.updated_at,
+      })),
+      columnsByBatchId,
+      targetConfig,
+      dateFrom: filters?.dateFrom,
+      dateTo: filters?.dateTo,
+    });
+
     const row = aggRows[0] ?? {};
-    const agents = await this.listAgentStatuses(filters);
 
     return {
       totalUploaded: Number(row.total_uploaded ?? 0),
@@ -1779,6 +2099,9 @@ export class CxRepository {
         tidakSesuai: Number(row.na_tidak_sesuai ?? 0),
       },
       agents,
+      sbuTargets: analytics.sbuTargets,
+      sbuReport: analytics.sbuReport,
+      myIconTrend: analytics.myIconTrend,
     };
   }
 

@@ -26,6 +26,7 @@ import type {
   CxEliminationConfig,
   CxGangguanFormAnswers,
   CxReassignMode,
+  CxSamplingConfig,
   CxServiceType,
 } from '../types/domain.js';
 
@@ -123,8 +124,33 @@ function parseJsonBodyField<T>(raw: unknown, fallback: T): T {
   return fallback;
 }
 
+function normalizeTargetMap(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n >= 0) {
+      out[k] = Math.round(n);
+    }
+  }
+  return out;
+}
+
+function normalizeSamplingConfig(raw: unknown): CxSamplingConfig | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const parsed = raw as Partial<CxSamplingConfig>;
+  return {
+    enabled: Boolean(parsed.enabled),
+    sbuColumnKey: typeof parsed.sbuColumnKey === 'string' ? parsed.sbuColumnKey : null,
+    seed: typeof parsed.seed === 'string' && parsed.seed.trim() ? parsed.seed.trim().slice(0, 64) : undefined,
+    aktivasiTargets: normalizeTargetMap(parsed.aktivasiTargets),
+    gangguanTargets: normalizeTargetMap(parsed.gangguanTargets),
+  };
+}
+
 function normalizeEliminationConfig(raw: unknown): CxEliminationConfig {
   const parsed = parseJsonBodyField<Partial<CxEliminationConfig>>(raw, DEFAULT_ELIMINATION_CONFIG);
+  const samplingConfig = normalizeSamplingConfig(parsed.samplingConfig);
   return {
     dedupeByKeys: Array.isArray(parsed.dedupeByKeys)
       ? parsed.dedupeByKeys.filter((v): v is string => typeof v === 'string')
@@ -135,6 +161,7 @@ function normalizeEliminationConfig(raw: unknown): CxEliminationConfig {
     filterMode:
       parsed.filterMode === 'keep_only_matching' ? 'keep_only_matching' : 'eliminate_matching',
     filterRules: Array.isArray(parsed.filterRules) ? parsed.filterRules : [],
+    ...(samplingConfig ? { samplingConfig } : {}),
   };
 }
 
@@ -359,9 +386,45 @@ const requireCxSupervisor = requireRole('team_leader', 'admin');
           uniqueValues[col.key] = Array.from(vals).sort((a, b) => a.localeCompare(b));
         }
 
-        // Sample rows from beginning and across combined sources when multi-file
-        const previewRows =
-          parsedInputs.length > 1
+        const combinedFileName = uploadedFiles
+          .map((f) => f.originalname)
+          .join(' + ')
+          .slice(0, 250);
+
+        const targetConfig = await cxRepo.getSbuTargetConfig();
+        const defaultSuggestedConfig = buildDefaultFrdEliminationConfig(
+          combined.columns,
+          targetConfig,
+          combined.rows,
+        );
+        const requestedConfig =
+          req.body?.eliminationConfig !== undefined
+            ? normalizeEliminationConfig(req.body.eliminationConfig)
+            : null;
+        const suggestedEliminationConfig = requestedConfig
+          ? {
+              ...requestedConfig,
+              samplingConfig:
+                requestedConfig.samplingConfig ?? defaultSuggestedConfig.samplingConfig,
+            }
+          : defaultSuggestedConfig;
+
+        const occupiedTicketNos = await cxRepo.getOccupiedTicketNos();
+        const suggestedEliminationSummary = evaluateCxElimination(
+          combined.rows,
+          combined.columns,
+          suggestedEliminationConfig,
+          occupiedTicketNos,
+        );
+
+        // Return sampled eligible rows (up to 450) when sampling is active so Team Leader
+        // can inspect the exact ~200 Gangguan + ~200 Aktivasi preview before saving.
+        const previewRows = suggestedEliminationSummary.samplingSummary?.enabled
+          ? suggestedEliminationSummary.rows
+              .filter((r) => !r.isEliminated)
+              .slice(0, 450)
+              .map((r) => ({ rowNumber: r.rowNumber, cells: r.cells }))
+          : parsedInputs.length > 1
             ? [
                 ...combined.rows.slice(0, 10),
                 ...combined.rows.slice(
@@ -370,18 +433,6 @@ const requireCxSupervisor = requireRole('team_leader', 'admin');
                 ),
               ]
             : combined.rows.slice(0, 20);
-
-        const combinedFileName = uploadedFiles
-          .map((f) => f.originalname)
-          .join(' + ')
-          .slice(0, 250);
-
-        const suggestedEliminationConfig = buildDefaultFrdEliminationConfig(combined.columns);
-        const suggestedEliminationSummary = evaluateCxElimination(
-          combined.rows,
-          combined.columns,
-          suggestedEliminationConfig,
-        );
 
         res.json({
           fileName: combinedFileName,
@@ -395,7 +446,12 @@ const requireCxSupervisor = requireRole('team_leader', 'admin');
             totalRows: suggestedEliminationSummary.totalRows,
             eligibleCount: suggestedEliminationSummary.eligibleCount,
             eliminatedCount: suggestedEliminationSummary.eliminatedCount,
+            autoEliminatedRedundantCount:
+              suggestedEliminationSummary.autoEliminatedRedundantCount ?? 0,
           },
+          ...(suggestedEliminationSummary.samplingSummary
+            ? { samplingSummary: suggestedEliminationSummary.samplingSummary }
+            : {}),
           totalRows: combined.rows.length,
           previewRows,
           uniqueValues,
@@ -467,7 +523,17 @@ const requireCxSupervisor = requireRole('team_leader', 'admin');
       const columnMapping = normalizeColumnMapping(req.body?.columnMapping);
       const effectiveMapping: CxColumnMapping =
         Object.values(columnMapping).some(Boolean) ? columnMapping : combined.suggestedMapping;
-      const eliminationConfig = normalizeEliminationConfig(req.body?.eliminationConfig);
+      let eliminationConfig: CxEliminationConfig;
+      if (req.body?.eliminationConfig !== undefined) {
+        eliminationConfig = normalizeEliminationConfig(req.body.eliminationConfig);
+      } else {
+        const targetConfig = await cxRepo.getSbuTargetConfig();
+        eliminationConfig = buildDefaultFrdEliminationConfig(
+          combined.columns,
+          targetConfig,
+          combined.rows,
+        );
+      }
 
       const batch = await cxRepo.createBatchWithTickets({
         batchName,
@@ -678,6 +744,51 @@ const requireCxSupervisor = requireRole('team_leader', 'admin');
   });
 
   // --- Bucket, Call Form & Work Results ---
+  router.post(
+    '/tickets/bulk-delete',
+    requireRole('agent', 'team_leader', 'admin'),
+    requireAgentReady,
+    async (req: AuthenticatedRequest, res, next) => {
+      try {
+        if (!req.user) {
+          res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+          return;
+        }
+        const rawIds: unknown[] = Array.isArray(req.body?.ticketIds) ? req.body.ticketIds : [];
+        const ticketIds = rawIds.filter((v): v is string => typeof v === 'string');
+        const result = await cxRepo.deleteTickets(ticketIds, {
+          userId: req.user.sub,
+          role: req.user.role,
+        });
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.delete(
+    '/tickets/:id',
+    requireRole('agent', 'team_leader', 'admin'),
+    requireAgentReady,
+    async (req: AuthenticatedRequest, res, next) => {
+      try {
+        if (!req.user) {
+          res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+          return;
+        }
+        const id = String(req.params.id ?? '').trim();
+        const result = await cxRepo.deleteTickets(id ? [id] : [], {
+          userId: req.user.sub,
+          role: req.user.role,
+        });
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   router.get('/tickets', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
     try {
       const batchId = typeof req.query.batchId === 'string' ? req.query.batchId : undefined;
@@ -910,7 +1021,25 @@ const requireCxSupervisor = requireRole('team_leader', 'admin');
     }
   });
 
-  // --- Dashboard Summary ---
+  // --- SBU Targets & Dashboard Summary ---
+  router.get('/sbu-targets', async (_req, res, next) => {
+    try {
+      const targetConfig = await cxRepo.getSbuTargetConfig();
+      res.json({ config: targetConfig });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/sbu-targets', requireCxSupervisor, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const targetConfig = await cxRepo.updateSbuTargetConfig(req.body, req.user?.sub ?? null);
+      res.json({ config: targetConfig });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/dashboard', async (req, res, next) => {
     try {
       const batchId = typeof req.query.batchId === 'string' ? req.query.batchId : undefined;

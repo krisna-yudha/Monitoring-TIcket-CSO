@@ -1,12 +1,18 @@
+import crypto from 'node:crypto';
 import ExcelJS from 'exceljs';
 import Papa from 'papaparse';
 import type {
   CxColumnMapping,
   CxEliminationConfig,
   CxEliminationFilterRule,
+  CxSbuTargetConfig,
   CxTicketRecord,
   SpreadsheetColumn,
 } from '../types/domain.js';
+import {
+  buildDefaultSbuTargetConfig,
+  normalizeCxSbuName,
+} from '../utils/cxSbuTargets.js';
 
 const HEADER_HINT_PATTERN =
   /\b(timestamp|tanggal|tgl|waktu|date|nama|name|id|tiket|ticket|site|status|jenis|kategori|category|layanan|hp|telepon|phone|alasan|no)\b/i;
@@ -235,6 +241,7 @@ export function suggestColumnMapping(columns: SpreadsheetColumn[]): CxColumnMapp
   const dateKey = findByNormalized(
     [
       (n) => n === 'waktulapor',
+      (n) => n === 'tanggaldisposisipersonil',
       (n) => n === 'tanggalaktivasi',
       (n) => n === 'tanggalpermohonan' || n === 'tanggalinsiden' || n === 'timestamp' || n === 'tanggal',
       (n) => n.startsWith('tanggal') || n.startsWith('waktu') || n.includes('date'),
@@ -272,6 +279,8 @@ export function suggestColumnMapping(columns: SpreadsheetColumn[]): CxColumnMapp
 
 export function buildDefaultFrdEliminationConfig(
   columns: SpreadsheetColumn[],
+  targetConfig?: CxSbuTargetConfig,
+  rows?: Array<{ cells: Record<string, string> }>,
 ): CxEliminationConfig {
   const norm = (label: string) => label.toLowerCase().replace(/[^a-z0-9]/g, '');
   const findCol = (checks: Array<(n: string) => boolean>) => {
@@ -326,11 +335,38 @@ export function buildDefaultFrdEliminationConfig(
     });
   }
 
+  const sbuCol = findCol([
+    (n) => n === 'namasbu',
+    (n) => n === 'sbu',
+  ]);
+  const hasRealSbuData = sbuCol
+    ? rows
+      ? rows.some((r) => Boolean(normalizeCxSbuName(r.cells[sbuCol.key])))
+      : norm(sbuCol.label) === 'namasbu'
+    : false;
+  const resolvedTargets = targetConfig ?? buildDefaultSbuTargetConfig();
+
+  const samplingConfig =
+    sbuCol && hasRealSbuData
+      ? {
+          enabled: true,
+          sbuColumnKey: sbuCol.key,
+          seed: crypto.randomBytes(6).toString('hex'),
+          aktivasiTargets: Object.fromEntries(
+            resolvedTargets.rows.map((r) => [r.sbu, r.aktivasiTargetSampling]),
+          ),
+          gangguanTargets: Object.fromEntries(
+            resolvedTargets.rows.map((r) => [r.sbu, r.gangguanTargetSampling]),
+          ),
+        }
+      : undefined;
+
   return {
     dedupeByKeys: [],
     requiredNonEmptyKeys: [],
     filterMode: 'eliminate_matching',
     filterRules,
+    ...(samplingConfig ? { samplingConfig } : {}),
   };
 }
 
@@ -422,7 +458,13 @@ const UNIFIED_COMBINED_COLUMNS: Array<{
   },
   {
     label: 'Tanggal',
-    candidates: ['tanggalaktivasi', 'waktulapor', 'tanggalpermohonan', 'tanggalinsiden'],
+    candidates: [
+      'tanggaldisposisipersonil',
+      'waktulapor',
+      'tanggalaktivasi',
+      'tanggalpermohonan',
+      'tanggalinsiden',
+    ],
   },
   {
     label: 'Sumber Channel',

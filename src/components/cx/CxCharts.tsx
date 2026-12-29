@@ -1,5 +1,8 @@
 import { useState } from 'react';
-import type { CxDashboardSummary } from '../../types/spreadsheet';
+import type {
+  CxDashboardSummary,
+  CxMyIconTrendSummary,
+} from '../../types/spreadsheet';
 import { formatNumber } from '../../utils/formatters';
 
 interface DonutSegment {
@@ -850,5 +853,490 @@ export function CxAgentWorkloadChart({ summary }: { summary: CxDashboardSummary 
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * Dual-axis combo bar + line chart matching the MyICON+ daily & cumulative account linkage chart:
+ * Blue bars (left axis) = cumulative connected accounts; Red line (right axis) = daily connected accounts.
+ */
+export function CxMyIconAccumulationChart({
+  trend,
+}: {
+  trend?: CxMyIconTrendSummary;
+}) {
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  if (!trend || trend.points.length === 0) {
+    return null;
+  }
+
+  const points = trend.points;
+  const maxCumRaw = Math.max(5, ...points.map((p) => p.cumulativeConnected));
+  const rawStep = maxCumRaw / 5;
+  const leftStep =
+    maxCumRaw <= 10
+      ? Math.max(1, Math.ceil(rawStep))
+      : maxCumRaw <= 50
+        ? Math.ceil(rawStep / 5) * 5
+        : maxCumRaw <= 250
+          ? Math.ceil(rawStep / 10) * 10
+          : maxCumRaw <= 1000
+            ? Math.ceil(rawStep / 50) * 50
+            : Math.ceil(rawStep / 500) * 500;
+  const leftMax = leftStep * 5;
+
+  const maxDailyRaw = Math.max(5, ...points.map((p) => p.dailyConnected));
+  const rightStep = Math.max(1, Math.ceil(maxDailyRaw / 5));
+  const rightMax = rightStep * 5;
+
+  const chartW = Math.max(680, points.length * 92 + 120);
+  const plotLeft = 56;
+  const plotRight = chartW - 48;
+  const plotTop = 34;
+  const chartBottom = 216;
+  const chartHeight = chartBottom - plotTop;
+  const plotWidth = plotRight - plotLeft;
+  const slotW = plotWidth / points.length;
+  const barW = Math.min(54, Math.max(24, slotW * 0.56));
+
+  const lineCoords = points.map((pt, idx) => {
+    const cx = plotLeft + slotW * idx + slotW / 2;
+    const cy =
+      chartBottom - (rightMax > 0 ? (pt.dailyConnected / rightMax) * chartHeight : 0);
+    return { cx, cy, pt, idx };
+  });
+
+  const polylineStr = lineCoords.map((p) => `${p.cx.toFixed(1)},${p.cy.toFixed(1)}`).join(' ');
+  const activePoint = hoveredIdx !== null ? points[hoveredIdx] ?? null : null;
+  const totalCallConnected =
+    trend.totalCallConnected ?? points.reduce((sum, pt) => sum + pt.dailyConnected, 0);
+
+  return (
+    <section
+      aria-label="Grafik pencapaian harian dan akumulasi akun pelanggan terhubung MyICON+"
+      className="rounded-xl border border-border bg-white p-4 shadow-xs"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="text-center text-sm font-bold text-text-primary sm:text-left">
+            Pencapaian Harian Akun Pelanggan Berhasil vs Akumulasi Pelanggan yang Terhubung
+          </h3>
+          <p className="mt-0.5 text-[11px] text-text-secondary tabular-nums">
+            Baseline awal: <strong className="text-text-primary">{formatNumber(trend.baselineConnected)}</strong>{' '}
+            • Total call terhubung: <strong className="text-rose-600">{formatNumber(totalCallConnected)}</strong>{' '}
+            • Terhubung MyICON+ (form): <strong className="text-primary">+{formatNumber(trend.totalNewConnected)}</strong>{' '}
+            • Total akumulasi: <strong className="text-primary">{formatNumber(trend.currentAccumulation)}</strong>
+          </p>
+        </div>
+
+        {activePoint ? (
+          <div className="rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1 text-[11px] font-medium text-text-primary tabular-nums">
+            {activePoint.label} • Call Terhubung:{' '}
+            <strong className="text-rose-600">{formatNumber(activePoint.dailyConnected)}</strong> •
+            Akumulasi MyICON+:{' '}
+            <strong className="text-primary">{formatNumber(activePoint.cumulativeConnected)}</strong>
+            {activePoint.dailyMyIconAdded !== undefined
+              ? ` (+${formatNumber(activePoint.dailyMyIconAdded)} form)`
+              : ''}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="mt-3 overflow-x-auto">
+        <svg
+          viewBox={`0 0 ${chartW} 252`}
+          className="h-60 w-full min-w-155 select-none"
+          role="img"
+          aria-label="Grafik kombinasi harian dan akumulasi akun MyICON+ terhubung"
+        >
+          {/* Horizontal gridlines + dual Y-axis ticks */}
+          {[0, 1, 2, 3, 4, 5].map((stepIdx) => {
+            const ratio = stepIdx / 5;
+            const y = chartBottom - ratio * chartHeight;
+            const leftTick = leftStep * stepIdx;
+            const rightTick = rightStep * stepIdx;
+            return (
+              <g key={stepIdx}>
+                <line
+                  x1={plotLeft}
+                  y1={y}
+                  x2={plotRight}
+                  y2={y}
+                  stroke={stepIdx === 0 ? '#94A3B8' : '#E2E8F0'}
+                  strokeWidth={stepIdx === 0 ? '1.2' : '1'}
+                />
+                <text
+                  x={plotLeft - 8}
+                  y={y + 3.5}
+                  textAnchor="end"
+                  fill="#64748B"
+                  fontSize="10.5"
+                >
+                  {leftTick}
+                </text>
+                <text
+                  x={plotRight + 8}
+                  y={y + 3.5}
+                  textAnchor="start"
+                  fill="#64748B"
+                  fontSize="10.5"
+                >
+                  {rightTick}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Blue Bars: Cumulative MyICON+ accounts from forms (left Y-axis) */}
+          {points.map((pt, idx) => {
+            const cx = plotLeft + slotW * idx + slotW / 2;
+            const barX = cx - barW / 2;
+            const rawH = leftMax > 0 ? (pt.cumulativeConnected / leftMax) * chartHeight : 0;
+            const barH = pt.cumulativeConnected > 0 ? Math.max(4, rawH) : 0;
+            const barY = chartBottom - barH;
+            const lineY = lineCoords[idx]?.cy ?? chartBottom;
+            const redLabelY = Math.max(16, lineY - 10);
+            const insideTallBar = barH >= 24;
+            const barLabelY = insideTallBar ? barY + 15 : Math.max(14, barY - 6);
+            const labelsCollide = !insideTallBar && Math.abs(barLabelY - redLabelY) < 13;
+            const isHovered = hoveredIdx === idx;
+            return (
+              <g
+                key={pt.dateKey}
+                className="cursor-pointer"
+                onMouseEnter={() => setHoveredIdx(idx)}
+                onMouseLeave={() => setHoveredIdx(null)}
+              >
+                <title>
+                  {`${pt.label}: Call terhubung ${pt.dailyConnected} | Akumulasi MyICON+ ${pt.cumulativeConnected}`}
+                </title>
+                <rect
+                  x={barX}
+                  y={barY}
+                  width={barW}
+                  height={barH}
+                  rx={3}
+                  fill={isHovered ? '#2563EB' : '#3B82F6'}
+                  opacity={hoveredIdx !== null && !isHovered ? 0.72 : 1}
+                />
+                <text
+                  x={labelsCollide ? cx - 10 : cx}
+                  y={barLabelY}
+                  textAnchor="middle"
+                  fill={insideTallBar ? '#FFFFFF' : '#2563EB'}
+                  fontSize="11.5"
+                  fontWeight="700"
+                >
+                  {pt.cumulativeConnected}
+                </text>
+                <text
+                  x={cx}
+                  y={chartBottom + 18}
+                  textAnchor="middle"
+                  fill="#0F172A"
+                  fontSize="11"
+                  fontWeight={isHovered ? '700' : '500'}
+                >
+                  {pt.label}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Red Line: Daily connected calls to customers (right Y-axis) */}
+          {lineCoords.length > 1 ? (
+            <polyline
+              fill="none"
+              stroke="#EF4444"
+              strokeWidth="2.5"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              points={polylineStr}
+              className="pointer-events-none"
+            />
+          ) : null}
+
+          {/* Red point markers & white-halo labels */}
+          {lineCoords.map(({ cx, cy, pt, idx }) => {
+            const rawBarH =
+              leftMax > 0 && pt.cumulativeConnected > 0
+                ? Math.max(4, (pt.cumulativeConnected / leftMax) * chartHeight)
+                : 0;
+            const barY = chartBottom - rawBarH;
+            const insideTallBar = rawBarH >= 24;
+            const barLabelY = insideTallBar ? barY + 15 : Math.max(14, barY - 6);
+            const labelY = Math.max(16, cy - 10);
+            const labelsCollide = !insideTallBar && Math.abs(barLabelY - labelY) < 13;
+            return (
+              <g key={`dot-${pt.dateKey}`} className="pointer-events-none">
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={hoveredIdx === idx ? 5.5 : 4.5}
+                  fill="#EF4444"
+                  stroke="#FFFFFF"
+                  strokeWidth="1.5"
+                />
+                <text
+                  x={labelsCollide ? cx + 10 : cx}
+                  y={labelY}
+                  textAnchor="middle"
+                  stroke="#FFFFFF"
+                  strokeWidth="3.5"
+                  paintOrder="stroke"
+                  fill="#DC2626"
+                  fontSize="12"
+                  fontWeight="800"
+                >
+                  {pt.dailyConnected}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      <div className="mt-1 flex flex-wrap items-center justify-center gap-5 text-xs text-text-primary">
+        <span className="inline-flex items-center gap-1.5 font-medium">
+          <span className="h-3 w-3 rounded-full bg-red-500" aria-hidden="true" />
+          <span>Jumlah Akun Pelanggan Terhubung</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5 font-medium">
+          <span className="h-3 w-3 rounded-xs bg-blue-500" aria-hidden="true" />
+          <span>Akumulasi Akun Pelanggan Terhubung</span>
+        </span>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Grouped daily vertical bar chart derived from call & form answers:
+ * Blue = Connected customer calls (`dailyConnected`), Red = Satisfied (`puasMyIcon === 'Ya'`),
+ * Yellow = Unsatisfied (`puasMyIcon === 'Tidak'`).
+ */
+export function CxMyIconSatisfactionChart({
+  trend,
+}: {
+  trend?: CxMyIconTrendSummary;
+}) {
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  if (!trend || trend.points.length === 0) {
+    return null;
+  }
+
+  const points = trend.points;
+  const maxValRaw = Math.max(
+    5,
+    ...points.flatMap((p) => [
+      p.dailyConnected,
+      p.myIconSatisfied ?? 0,
+      p.myIconUnsatisfied ?? 0,
+    ]),
+  );
+  const rawStep = maxValRaw / 5;
+  const yStep =
+    maxValRaw <= 10
+      ? Math.max(1, Math.ceil(rawStep))
+      : maxValRaw <= 50
+        ? Math.ceil(rawStep / 5) * 5
+        : Math.ceil(rawStep / 10) * 10;
+  const yMax = yStep * 5;
+
+  const chartW = Math.max(680, points.length * 98 + 90);
+  const plotLeft = 48;
+  const plotRight = chartW - 24;
+  const plotTop = 30;
+  const chartBottom = 212;
+  const chartHeight = chartBottom - plotTop;
+  const slotW = (plotRight - plotLeft) / points.length;
+  const subBarW = Math.min(20, Math.max(10, (slotW - 22) / 3));
+  const subGap = 4;
+  const groupW = subBarW * 3 + subGap * 2;
+
+  const totalConnected =
+    trend.totalCallConnected ?? points.reduce((sum, p) => sum + p.dailyConnected, 0);
+  const totalSatisfied =
+    trend.totalSatisfied ?? points.reduce((sum, p) => sum + (p.myIconSatisfied ?? 0), 0);
+  const totalUnsatisfied =
+    trend.totalUnsatisfied ?? points.reduce((sum, p) => sum + (p.myIconUnsatisfied ?? 0), 0);
+  const activePoint = hoveredIdx !== null ? points[hoveredIdx] ?? null : null;
+
+  return (
+    <section
+      aria-label="Grafik jumlah pelanggan terhubung vs kepuasan MyICON+"
+      className="rounded-xl border border-border bg-white p-4 shadow-xs"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="text-center text-sm font-bold text-text-primary sm:text-left">
+            Jumlah pelanggan yang terhubung, Puas Menggunakan MyIcon+, dan Tidak Puas Menggunakan MyIcon+
+          </h3>
+          <p className="mt-0.5 text-[11px] text-text-secondary tabular-nums">
+            Terhubung: <strong className="text-primary">{formatNumber(totalConnected)}</strong>{' '}
+            • Puas MyICON+: <strong className="text-rose-600">{formatNumber(totalSatisfied)}</strong>{' '}
+            • Tidak Puas MyICON+: <strong className="text-amber-600">{formatNumber(totalUnsatisfied)}</strong>
+          </p>
+        </div>
+
+        {activePoint ? (
+          <div className="rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1 text-[11px] font-medium text-text-primary tabular-nums">
+            {activePoint.label} • Terhubung:{' '}
+            <strong className="text-primary">{formatNumber(activePoint.dailyConnected)}</strong> •
+            Puas:{' '}
+            <strong className="text-rose-600">
+              {formatNumber(activePoint.myIconSatisfied ?? 0)}
+            </strong>{' '}
+            • Tidak Puas:{' '}
+            <strong className="text-amber-600">
+              {formatNumber(activePoint.myIconUnsatisfied ?? 0)}
+            </strong>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="mt-3 overflow-x-auto">
+        <svg
+          viewBox={`0 0 ${chartW} 248`}
+          className="h-60 w-full min-w-155 select-none"
+          role="img"
+          aria-label="Grafik batang berkelompok pelanggan terhubung, puas, dan tidak puas MyICON+"
+        >
+          {[0, 1, 2, 3, 4, 5].map((stepIdx) => {
+            const ratio = stepIdx / 5;
+            const y = chartBottom - ratio * chartHeight;
+            const tick = yStep * stepIdx;
+            return (
+              <g key={stepIdx}>
+                <line
+                  x1={plotLeft}
+                  y1={y}
+                  x2={plotRight}
+                  y2={y}
+                  stroke={stepIdx === 0 ? '#94A3B8' : '#E2E8F0'}
+                  strokeWidth={stepIdx === 0 ? '1.2' : '1'}
+                />
+                <text
+                  x={plotLeft - 8}
+                  y={y + 3.5}
+                  textAnchor="end"
+                  fill="#64748B"
+                  fontSize="10.5"
+                >
+                  {tick}
+                </text>
+              </g>
+            );
+          })}
+
+          {points.map((pt, idx) => {
+            const slotCenter = plotLeft + slotW * idx + slotW / 2;
+            const groupStart = slotCenter - groupW / 2;
+            const isHovered = hoveredIdx === idx;
+            const bars = [
+              {
+                key: 'connected',
+                value: pt.dailyConnected,
+                fill: '#3B82F6',
+                textFill: '#2563EB',
+                x: groupStart,
+              },
+              {
+                key: 'satisfied',
+                value: pt.myIconSatisfied ?? 0,
+                fill: '#EF4444',
+                textFill: '#DC2626',
+                x: groupStart + subBarW + subGap,
+              },
+              {
+                key: 'unsatisfied',
+                value: pt.myIconUnsatisfied ?? 0,
+                fill: '#FACC15',
+                textFill: '#CA8A04',
+                x: groupStart + (subBarW + subGap) * 2,
+              },
+            ];
+
+            return (
+              <g
+                key={pt.dateKey}
+                className="cursor-pointer"
+                onMouseEnter={() => setHoveredIdx(idx)}
+                onMouseLeave={() => setHoveredIdx(null)}
+              >
+                <title>
+                  {`${pt.label}: Terhubung ${pt.dailyConnected}, Puas ${pt.myIconSatisfied ?? 0}, Tidak Puas ${pt.myIconUnsatisfied ?? 0}`}
+                </title>
+                <rect
+                  x={groupStart - 6}
+                  y={plotTop - 16}
+                  width={groupW + 12}
+                  height={chartHeight + 22}
+                  rx={6}
+                  fill={isHovered ? '#F8FAFC' : 'transparent'}
+                />
+                {bars.map((b) => {
+                  const rawH = yMax > 0 ? (b.value / yMax) * chartHeight : 0;
+                  const barH = b.value > 0 ? Math.max(4, rawH) : 0;
+                  const barY = chartBottom - barH;
+                  return (
+                    <g key={b.key}>
+                      {barH > 0 ? (
+                        <rect
+                          x={b.x}
+                          y={barY}
+                          width={subBarW}
+                          height={barH}
+                          rx={2}
+                          fill={b.fill}
+                          opacity={hoveredIdx !== null && !isHovered ? 0.65 : 1}
+                        />
+                      ) : null}
+                      <text
+                        x={b.x + subBarW / 2}
+                        y={Math.max(14, barY - 5)}
+                        textAnchor="middle"
+                        fill={b.textFill}
+                        fontSize="11"
+                        fontWeight="700"
+                      >
+                        {b.value}
+                      </text>
+                    </g>
+                  );
+                })}
+                <text
+                  x={slotCenter}
+                  y={chartBottom + 18}
+                  textAnchor="middle"
+                  fill="#0F172A"
+                  fontSize="11"
+                  fontWeight={isHovered ? '700' : '500'}
+                >
+                  {pt.label}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      <div className="mt-1 flex flex-wrap items-center justify-center gap-5 text-xs text-text-primary">
+        <span className="inline-flex items-center gap-1.5 font-medium">
+          <span className="h-3 w-3 rounded-xs bg-blue-500" aria-hidden="true" />
+          <span>Jumlah pelanggan yang terhubung</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5 font-medium">
+          <span className="h-3 w-3 rounded-xs bg-red-500" aria-hidden="true" />
+          <span>Puas Menggunakan MyIcon+</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5 font-medium">
+          <span className="h-3 w-3 rounded-xs bg-yellow-400" aria-hidden="true" />
+          <span>Tidak Puas Menggunakan MyIcon+</span>
+        </span>
+      </div>
+    </section>
   );
 }

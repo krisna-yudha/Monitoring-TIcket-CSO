@@ -8,6 +8,7 @@ import type {
 } from '../types/spreadsheet';
 import { formatSafeCustomerName, isMaskedPhoneValue } from './cxLabels';
 import { normalizeCallbackForPayload } from './cxCallbackSchedule';
+import { normalizeCxSbuName } from './cxSbuTargets';
 
 export type GangguanSectionId =
   | 'sec_1'
@@ -107,33 +108,7 @@ export function getGreetingTimePeriod(date: Date = new Date()): 'pagi' | 'siang'
 }
 
 export function mapRawSbuToGformSbu(rawSbu?: string | null): string {
-  const val = (rawSbu ?? '').trim().toLowerCase();
-  if (!val) return '';
-  if (val.includes('jakarta') || val.includes('banten')) return 'Jakarta dan Banten';
-  if (val.includes('barat')) return 'Jawa Barat';
-  if (val.includes('jawa tengah') || val.includes('jawa bagian tengah')) return 'Jawa Tengah';
-  if (val.includes('jawa timur') || val.includes('jawa bagian timur')) return 'Jawa Timur';
-  if (val.includes('bali') || val.includes('nusa')) return 'Bali dan Nusa Tenggara';
-  if (
-    val.includes('indonesia bagian timur') ||
-    val.includes('timur') ||
-    val.includes('sulawesi') ||
-    val.includes('papua') ||
-    val.includes('maluku')
-  ) {
-    return 'Indonesia Bagian Timur';
-  }
-  if (val.includes('sumatera utara') || val.includes('sumatera bagian utara') || val.includes('sumbagut')) {
-    return 'Sumatera Utara';
-  }
-  if (val.includes('sumatera tengah') || val.includes('sumatera bagian tengah') || val.includes('sumbagteng')) {
-    return 'Sumatera Tengah';
-  }
-  if (val.includes('sumatera selatan') || val.includes('sumatera bagian selatan') || val.includes('sumbagsel')) {
-    return 'Sumatera Selatan';
-  }
-  if (val.includes('kalimantan')) return 'Kalimantan';
-  return '';
+  return normalizeCxSbuName(rawSbu) ?? '';
 }
 
 function pickCellByNormalizedNames(

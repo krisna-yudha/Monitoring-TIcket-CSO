@@ -17,9 +17,12 @@ import { buildCxBatchLabelMap, formatCxUploadDateLabel } from '../../utils/cxLab
 import { formatNumber } from '../../utils/formatters';
 import {
   CxAgentWorkloadChart,
+  CxMyIconAccumulationChart,
+  CxMyIconSatisfactionChart,
   CxPipelineDonutChart,
   CxServiceComparisonChart,
 } from './CxCharts';
+import { CxSbuDashboardSection } from './CxSbuDashboardSection';
 
 interface CxOverviewPanelProps {
   allowToggleAgentDuty?: boolean;
@@ -252,6 +255,23 @@ export function CxOverviewPanel({
           </p>
         </div>
       </div>
+
+      {/* SBU Target & Pencapaian Section (Aktivasi, Gangguan, Gabungan) */}
+      {summary?.sbuReport ? (
+        <CxSbuDashboardSection
+          summary={summary}
+          allowEditTargets={allowToggleAgentDuty}
+          onTargetsUpdated={() => void loadData()}
+        />
+      ) : null}
+
+      {/* MyICON+ Charts (Daily Connected vs Cumulative Linkage + Satisfaction Breakdown) */}
+      {summary?.myIconTrend ? (
+        <div className="space-y-4">
+          <CxMyIconAccumulationChart trend={summary.myIconTrend} />
+          <CxMyIconSatisfactionChart trend={summary.myIconTrend} />
+        </div>
+      ) : null}
 
       {/* Interactive Theme-Matched Charts */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">

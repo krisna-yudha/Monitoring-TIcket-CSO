@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { CxUploadSamplingPreview } from '../../components/cx/CxUploadSamplingPreview';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import {
@@ -267,6 +268,7 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
   const runFilesPreview = async (
     nextFiles: File[],
     nextSheets?: string[],
+    customConfig?: CxEliminationConfig,
   ): Promise<boolean> => {
     if (nextFiles.length === 0) {
       setPreview(null);
@@ -279,22 +281,31 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
     setPreviewing(true);
     setPreviewError(null);
     try {
-      const res = await apiClient.cxPreviewUpload(nextFiles, nextSheets);
+      const res = customConfig
+        ? await apiClient.cxPreviewUpload(nextFiles, nextSheets, customConfig)
+        : await apiClient.cxPreviewUpload(nextFiles, nextSheets);
       setPreview(res);
       setColumnMapping(res.suggestedMapping);
-      if (res.suggestedEliminationConfig) {
+      if (customConfig) {
+        setEliminationConfig(customConfig);
+      } else if (res.suggestedEliminationConfig) {
         setEliminationConfig(res.suggestedEliminationConfig);
       } else {
         setEliminationConfig(EMPTY_ELIMINATION_CONFIG);
       }
       setSheetSelections(res.files?.map((f) => f.activeSheetName) ?? [res.activeSheetName]);
-      setBatchName(`Upload ${formatCxUploadDateLabel(new Date().toISOString())}`);
-      const frdDesc = res.suggestedEliminationSummary
-        ? `${formatNumber(res.totalRows)} baris • Estimasi Lolos ${formatNumber(res.suggestedEliminationSummary.eligibleCount)} (${formatNumber(res.suggestedEliminationSummary.eliminatedCount)} tereliminasi FRD).`
-        : `${formatNumber(res.totalRows)} baris siap diproses.`;
+      if (!batchName) {
+        setBatchName(`Upload ${formatCxUploadDateLabel(new Date().toISOString())}`);
+      }
+      const frdDesc = res.samplingSummary?.enabled
+        ? `${formatNumber(res.totalRows)} baris • Sampling SBU: ${formatNumber(res.samplingSummary.totals.gangguanSelected)} Gangguan + ${formatNumber(res.samplingSummary.totals.aktivasiSelected)} Aktivasi (${formatNumber(res.samplingSummary.totals.totalSelected)} terpilih).`
+        : res.suggestedEliminationSummary
+          ? `${formatNumber(res.totalRows)} baris • Estimasi Lolos ${formatNumber(res.suggestedEliminationSummary.eligibleCount)} (${formatNumber(res.suggestedEliminationSummary.eliminatedCount)} tereliminasi FRD).`
+          : `${formatNumber(res.totalRows)} baris siap diproses.`;
       showToast({
-        title:
-          nextFiles.length > 1
+        title: customConfig
+          ? 'Sampel SBU diperbarui'
+          : nextFiles.length > 1
             ? `${nextFiles.length} file digabungkan`
             : 'File Excel terbaca',
         description: frdDesc,
@@ -682,6 +693,12 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
                     {formatNumber(preview.suggestedEliminationSummary.eliminatedCount)}
                   </span>
                 ) : null}
+                {(preview.suggestedEliminationSummary?.autoEliminatedRedundantCount ?? 0) > 0 ? (
+                  <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200 tabular-nums">
+                    Redudansi otomatis:{' '}
+                    {formatNumber(preview.suggestedEliminationSummary!.autoEliminatedRedundantCount!)}
+                  </span>
+                ) : null}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {selectedFiles.length === 1 ? (
@@ -771,8 +788,8 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
                     onChange={(e) => void handleSheetChange(0, e.target.value)}
                     className="h-9 rounded-lg border border-border bg-white px-2.5 text-xs"
                   >
-                    {preview.sheetNames.map((name) => (
-                      <option key={name} value={name}>
+                    {preview.sheetNames.map((name, sheetIdx) => (
+                      <option key={`${name}-${sheetIdx}`} value={name}>
                         {name}
                       </option>
                     ))}
@@ -781,7 +798,18 @@ export function CxUploadEliminationPage({ basePath = '' }: { basePath?: string }
               ) : null}
             </div>
 
-            {preview.previewRows.length > 0 ? (
+            {preview.samplingSummary?.enabled ? (
+              <CxUploadSamplingPreview
+                samplingSummary={preview.samplingSummary}
+                previewRows={preview.previewRows}
+                columns={preview.columns}
+                eliminationConfig={eliminationConfig}
+                previewing={previewing}
+                onUpdateSamplingPreview={(nextCfg) => {
+                  void runFilesPreview(selectedFiles, sheetSelections, nextCfg);
+                }}
+              />
+            ) : preview.previewRows.length > 0 ? (
               <div className="overflow-x-auto rounded-lg border border-border bg-white">
                 <table className="w-full border-collapse text-left text-[11px]">
                   <thead className="border-b border-border bg-slate-50 font-semibold text-slate-600">

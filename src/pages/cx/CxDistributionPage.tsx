@@ -259,13 +259,20 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
         globalQuota: mode === 'global_quota' ? globalQuota : undefined,
         perAgentQuotas: mode === 'per_agent_quota' ? perAgentQuotas : undefined,
       });
-      const summaryText = res.breakdown.map((b) => `${b.agentName}: ${b.count}`).join(' • ');
+      const summaryParts = [
+        res.breakdown.map((b) => `${b.agentName}: ${b.count}`).join(' • '),
+      ];
+      if (res.remainingUnassignedCount > 0) {
+        summaryParts.push(`Sisa: ${res.remainingUnassignedCount}`);
+      }
+      if ((res.autoEliminatedCount ?? 0) > 0) {
+        summaryParts.push(
+          `${res.autoEliminatedCount} tiket duplikat/sudah dikerjakan otomatis tereliminasi`,
+        );
+      }
       showToast({
         title: `${res.assignedCount} tiket terdistribusi`,
-        description:
-          res.remainingUnassignedCount > 0
-            ? `${summaryText} (Sisa: ${res.remainingUnassignedCount})`
-            : summaryText,
+        description: summaryParts.filter(Boolean).join(' • '),
         tone: 'success',
       });
       await loadMeta();
@@ -344,6 +351,9 @@ export function CxDistributionPage({ basePath = '' }: { basePath?: string }) {
                   <p className="mt-1 text-[11px] text-text-secondary tabular-nums">
                     Pool tersedia: <strong className="text-primary">{formatNumber(remainingPool)}</strong> • Terbagi:{' '}
                     <strong className="text-text-primary">{formatNumber(activeBatch.distributedCount)}</strong>
+                    {activeBatch.eliminationConfig.samplingConfig?.enabled
+                      ? ' • Sampling SBU aktif (Acak Merata)'
+                      : ' • Distribusi acak merata'}
                   </p>
                 ) : null}
               </div>

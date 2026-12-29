@@ -16,13 +16,24 @@ import type { SpreadsheetRepository } from '../repositories/spreadsheetRepositor
 import type { UserRepository } from '../repositories/userRepository.js';
 import { hashPassword } from '../services/authService.js';
 import { WorksheetCacheService } from '../services/cacheService.js';
-import { evaluateCxElimination } from '../services/cxEliminationService.js';
+import {
+  AUTO_REDUNDANT_ELIMINATION_REASON,
+  evaluateCxElimination,
+  extractNormalizedTicketNoFromRow,
+  normalizeCxTicketNo,
+  resolveTicketCandidateKeys,
+} from '../services/cxEliminationService.js';
 import {
   buildCxResultsCsv,
   buildCxResultsWorkbook,
   combineParsedExcelWorksheets,
   parseXlsxBuffer,
 } from '../services/cxExcelService.js';
+import { computeCxSbuAndMyIconAnalytics } from '../utils/cxDashboardAnalytics.js';
+import {
+  buildDefaultSbuTargetConfig,
+  normalizeSbuTargetConfig,
+} from '../utils/cxSbuTargets.js';
 import { SpreadsheetSyncService } from '../services/spreadsheetSyncService.js';
 import type {
   CxAgentActivityEventType,
@@ -34,6 +45,7 @@ import type {
   CxEliminationConfig,
   CxEliminationPreset,
   CxGangguanFormAnswers,
+  CxSbuTargetConfig,
   CxTicketRecord,
   SpreadsheetColumn,
   UserRecord,
@@ -173,6 +185,7 @@ function createCxTestEnv() {
   const tickets = new Map<string, CxTicketRecord>();
   const presets = new Map<string, CxEliminationPreset>();
   const activityLogs: CxAgentActivityLog[] = [];
+  let sbuTargetConfig: CxSbuTargetConfig = buildDefaultSbuTargetConfig();
 
   const listAgentStatuses = async () => {
     return Array.from(users.values())
@@ -197,6 +210,34 @@ function createCxTestEnv() {
       });
   };
 
+  const getOccupiedTicketNos = () => {
+    const set = new Set<string>();
+    for (const t of tickets.values()) {
+      if (
+        !t.isEliminated &&
+        (t.distributionStatus === 'assigned' ||
+          t.formSubmittedAt !== null ||
+          t.callStatus !== 'pending')
+      ) {
+        const norm = normalizeCxTicketNo(t.ticketNo);
+        if (norm) set.add(norm);
+      }
+    }
+    return set;
+  };
+
+  const recalculateFakeBatch = (batchId: string) => {
+    const batch = batches.get(batchId);
+    if (!batch) return;
+    const batchTickets = Array.from(tickets.values()).filter((t) => t.batchId === batchId);
+    batch.totalRows = batchTickets.length;
+    batch.eligibleCount = batchTickets.filter((t) => !t.isEliminated).length;
+    batch.eliminatedCount = batchTickets.filter((t) => t.isEliminated).length;
+    batch.distributedCount = batchTickets.filter(
+      (t) => !t.isEliminated && t.distributionStatus === 'assigned',
+    ).length;
+  };
+
   const cxRepo = {
     async createBatchWithTickets(input: {
       batchName: string;
@@ -209,7 +250,12 @@ function createCxTestEnv() {
       rows: Array<{ rowNumber: number; cells: Record<string, string> }>;
     }) {
       const id = `cxb_${batches.size + 1}`;
-      const evaluated = evaluateCxElimination(input.rows, input.columns, input.eliminationConfig);
+      const evaluated = evaluateCxElimination(
+      input.rows,
+      input.columns,
+      input.eliminationConfig,
+      getOccupiedTicketNos(),
+    );
       const batch: CxBatchRecord = {
         id,
         batchName: input.batchName,
@@ -303,6 +349,10 @@ function createCxTestEnv() {
       return presets.delete(id);
     },
     listAgentStatuses,
+    async getOccupiedTicketNos() {
+      return getOccupiedTicketNos();
+    },
+
     async distributeBatchTickets(input: {
       batchId: string;
       mode: CxDistributionMode;
@@ -325,11 +375,42 @@ function createCxTestEnv() {
         throw new CxRepositoryError(400, 'NO_ON_DUTY_AGENTS', 'Tidak ada Agent CX On-Duty.');
       }
 
-      const pool = Array.from(tickets.values()).filter(
+      const rawPool = Array.from(tickets.values()).filter(
         (t) => t.batchId === input.batchId && !t.isEliminated && t.distributionStatus === 'unassigned',
       );
-      if (pool.length === 0) {
+      if (rawPool.length === 0) {
         throw new CxRepositoryError(400, 'NO_ELIGIBLE_TICKETS', 'Tidak ada tiket tersedia.');
+      }
+
+      const occupiedTicketNos = getOccupiedTicketNos();
+      const candidateKeys = resolveTicketCandidateKeys(batch.columns);
+      const seenPool = new Set<string>();
+      const pool: CxTicketRecord[] = [];
+      let autoEliminatedCount = 0;
+
+      for (const ticket of rawPool) {
+        const normNo =
+          normalizeCxTicketNo(ticket.ticketNo) ||
+          (candidateKeys.length > 0
+            ? extractNormalizedTicketNoFromRow(ticket.cells, candidateKeys)
+            : '');
+        if (normNo && (occupiedTicketNos.has(normNo) || seenPool.has(normNo))) {
+          ticket.isEliminated = true;
+          ticket.eliminationReason = AUTO_REDUNDANT_ELIMINATION_REASON;
+          autoEliminatedCount += 1;
+          continue;
+        }
+        if (normNo) seenPool.add(normNo);
+        pool.push(ticket);
+      }
+
+      if (pool.length === 0) {
+        recalculateFakeBatch(input.batchId);
+        throw new CxRepositoryError(
+          400,
+          'NO_ELIGIBLE_TICKETS',
+          `Semua ${autoEliminatedCount} tiket otomatis tereliminasi karena sudah masuk bucket atau pernah dikerjakan agent.`,
+        );
       }
 
       const counts = new Map<string, number>(targets.map((a) => [a.id, 0]));
@@ -370,19 +451,54 @@ function createCxTestEnv() {
         throw new CxRepositoryError(400, 'ZERO_QUOTA', 'Kuota distribusi bernilai 0.');
       }
 
-      batch.distributedCount = Array.from(tickets.values()).filter(
-        (t) => t.batchId === input.batchId && !t.isEliminated && t.distributionStatus === 'assigned',
-      ).length;
+      recalculateFakeBatch(input.batchId);
 
       return {
         batch,
         assignedCount,
         remainingUnassignedCount: pool.length - assignedCount,
+        autoEliminatedCount,
         breakdown: targets.map((a) => ({
           agentId: a.id,
           agentName: a.name,
           count: counts.get(a.id) ?? 0,
         })),
+      };
+    },
+
+    async deleteTickets(ticketIds: string[], actor: { userId: string; role: string }) {
+      const uniqueIds = Array.from(new Set(ticketIds.map((id) => id.trim()).filter(Boolean)));
+      if (uniqueIds.length === 0) {
+        throw new CxRepositoryError(400, 'VALIDATION_ERROR', 'Pilih minimal 1 tiket yang akan dihapus.');
+      }
+      const found = uniqueIds
+        .map((id) => tickets.get(id))
+        .filter((t): t is CxTicketRecord => Boolean(t));
+      if (found.length === 0) {
+        throw new CxRepositoryError(404, 'TICKET_NOT_FOUND', 'Tiket CX tidak ditemukan.');
+      }
+      if (actor.role !== 'admin' && actor.role !== 'team_leader') {
+        if (found.some((t) => t.assignedToUserId !== actor.userId)) {
+          throw new CxRepositoryError(
+            403,
+            'NOT_TICKET_OWNER',
+            'Hanya Agent CX pemilik tiket, Team Leader CX, atau Admin yang dapat menghapus tiket ini.',
+          );
+        }
+      }
+      const affectedBatches = new Set<string>();
+      const deletedIds: string[] = [];
+      for (const item of found) {
+        affectedBatches.add(item.batchId);
+        tickets.delete(item.id);
+        deletedIds.push(item.id);
+      }
+      for (const bId of affectedBatches) {
+        recalculateFakeBatch(bId);
+      }
+      return {
+        deletedCount: deletedIds.length,
+        deletedIds,
       };
     },
     async reassignTicket(
@@ -549,10 +665,37 @@ function createCxTestEnv() {
       t.formUpdatedByUserId = actor.userId;
       return t;
     },
-    async getDashboardSummary(): Promise<CxDashboardSummary> {
-      const all = Array.from(tickets.values());
+    async getSbuTargetConfig() {
+      return sbuTargetConfig;
+    },
+    async updateSbuTargetConfig(raw: unknown) {
+      sbuTargetConfig = normalizeSbuTargetConfig({
+        ...(raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}),
+        updatedAt: new Date().toISOString(),
+      });
+      return sbuTargetConfig;
+    },
+    async getDashboardSummary(filters?: {
+      batchId?: string;
+      dateFrom?: string;
+      dateTo?: string;
+    }): Promise<CxDashboardSummary> {
+      const all = Array.from(tickets.values()).filter((t) =>
+        filters?.batchId ? t.batchId === filters.batchId : true,
+      );
       const eligible = all.filter((t) => !t.isEliminated);
       const assigned = eligible.filter((t) => t.distributionStatus === 'assigned');
+      const columnsByBatchId = new Map<string, SpreadsheetColumn[]>();
+      for (const [id, batch] of batches.entries()) {
+        columnsByBatchId.set(id, batch.columns);
+      }
+      const sbuAnalytics = computeCxSbuAndMyIconAnalytics({
+        tickets: eligible,
+        columnsByBatchId,
+        targetConfig: sbuTargetConfig,
+        dateFrom: filters?.dateFrom,
+        dateTo: filters?.dateTo,
+      });
       return {
         totalUploaded: all.length,
         totalEligible: eligible.length,
@@ -590,6 +733,9 @@ function createCxTestEnv() {
           ).length,
         },
         agents: await listAgentStatuses(),
+        sbuTargets: sbuAnalytics.sbuTargets,
+        sbuReport: sbuAnalytics.sbuReport,
+        myIconTrend: sbuAnalytics.myIconTrend,
       };
     },
     async recordAgentActivity(input: {
@@ -938,6 +1084,22 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     expect(combined.rows[1]?.cells.col_1).toBe('RPH79KJ3');
     expect(combined.rows[1]?.cells.col_5).toBe('GANGGUAN');
 
+    const installWithDisposisiTsv = [
+      'idpermohonanproduk\tidpermohonan\tnama\ttanggalpermohonan\tnamasbu\tteleponhp\tprovinsi\tnamaproduk\tstatuspermohonan\ttipemutasi\tstatuspa\ttanggaldisposisipersonil\ttanggalaktivasi',
+      'B260715\tB111026\tBudi\t2026-07-15\tJAKARTA\t+628123\t\u0000\tICONNET - 20 MBPS\tCLOSE WON\tAKTIVASI\tdone\t2026-12-22 15:25:25\t2026-12-23 14:32',
+    ].join('\n');
+    const parsedInstallWithDisposisi = await parseXlsxBuffer(
+      Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(installWithDisposisiTsv, 'utf16le')]),
+    );
+    expect(parsedInstallWithDisposisi.suggestedMapping.dateKey).toBe('col_11');
+    const disposisiCombined = combineParsedExcelWorksheets([
+      { fileName: 'InstallationList_test.xls', parsed: parsedInstallWithDisposisi },
+      { fileName: 'ListTicketingRetail_test.xls', parsed: parsedRetail },
+    ]);
+    // Activation rows use tanggaldisposisipersonil for unified Tanggal (col_11), while Gangguan keeps waktuLapor
+    expect(disposisiCombined.rows[0]?.cells.col_11).toBe('2026-12-22 15:25:25');
+    expect(disposisiCombined.rows[1]?.cells.col_11).toBe('2026-12-21 19:53');
+
     // Encrypted hex customer names in InstallationList must not pollute unified Nama Customer (col_3)
     const encInstallBuf = Buffer.concat([
       Buffer.from([0xff, 0xfe]),
@@ -1018,6 +1180,7 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
       totalRows: 8,
       eligibleCount: 2,
       eliminatedCount: 6,
+      autoEliminatedRedundantCount: 0,
     });
 
     const batchRes = await request(app)
@@ -1730,5 +1893,570 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
       .set('Authorization', `Bearer ${tlToken}`);
     expect(exportRes.status).toBe(200);
     expect(exportRes.text).toContain('Diverifikasi Team Leader CX');
+  });
+
+  it('enforces per-SBU sampling (namasbu), customizable SBU targets, and MyICON+ / Callback dashboard rules', async () => {
+    const { app } = createCxTestEnv();
+
+    const tlRes = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'tl_cx', password: 'tl123' });
+    const tlToken = tlRes.body.token as string;
+
+    const agent1Res = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'agent1', password: 'agent123' });
+    const agent1Token = agent1Res.body.token as string;
+
+    // Agent cannot overwrite SBU target config; Team Leader CX can inspect defaults & customize
+    const agentPutBlocked = await request(app)
+      .put('/api/cx/sbu-targets')
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send(buildDefaultSbuTargetConfig());
+    expect(agentPutBlocked.status).toBe(403);
+
+    const getTargetsRes = await request(app)
+      .get('/api/cx/sbu-targets')
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(getTargetsRes.status).toBe(200);
+    expect(getTargetsRes.body.config.myIconBaselineConnected).toBe(0);
+    expect(getTargetsRes.body.config.rows).toHaveLength(10);
+
+    // Customize Bali & Nusa Tenggara baseline + baseline MyICON+ slightly then restore default
+    const customCfg = buildDefaultSbuTargetConfig();
+    customCfg.myIconBaselineConnected = 2200;
+    const putTargetsRes = await request(app)
+      .put('/api/cx/sbu-targets')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send(customCfg);
+    expect(putTargetsRes.status).toBe(200);
+    expect(putTargetsRes.body.config.myIconBaselineConnected).toBe(2200);
+
+    // Build combined Excel rows exceeding Bali quota (16) and Jakarta quota (25) using real `namasbu` labels
+    const installLines = ['idpermohonanproduk\tidpermohonan\tnama\ttipemutasi\tnamasbu\ttanggaldisposisipersonil'];
+    for (let i = 1; i <= 30; i += 1) {
+      installLines.push(`PA-${i}\tA-JKT-${i}\tPelanggan Akt ${i}\tAKTIVASI\tJAKARTA & BANTEN\t2026-12-29 10:00:00`);
+    }
+    installLines.push('PA-REL\tA-REL-1\tSkip Relokasi\tRELOKASI\tJAKARTA & BANTEN\t2026-12-29 10:00:00');
+    const installBuf = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from(installLines.join('\n'), 'utf16le'),
+    ]);
+
+    const retailLines = ['idTiket\tidPelanggan\tnamaPelanggan\tnamaPelapor\tnamaKelompok\tnamasbu\twaktuLapor'];
+    for (let i = 1; i <= 25; i += 1) {
+      retailLines.push(`RPH-${i}\t1200${i}\tPelanggan Bali ${i}\tPelanggan\tGANGGUAN\tBALI & NUSA TENGGARA\t2026-12-29 09:00`);
+    }
+    retailLines.push('RPH-SBU\t12099\tSkip SBU\tSBU JATENG\tGANGGUAN\tBALI & NUSA TENGGARA\t2026-12-29 09:00');
+    const retailBuf = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from(retailLines.join('\n'), 'utf16le'),
+    ]);
+
+    // Preview samples exact quotas: Jakarta Aktivasi = 25 (from 30), Bali Gangguan = 16 (from 25)
+    const previewRes = await request(app)
+      .post('/api/cx/upload/preview')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .attach('files', installBuf, 'InstallationList_sbu.xls')
+      .attach('files', retailBuf, 'ListTicketingRetail_sbu.xls');
+    expect(previewRes.status).toBe(200);
+    expect(previewRes.body.samplingSummary.enabled).toBe(true);
+    expect(previewRes.body.samplingSummary.totals.gangguanSelected).toBe(16);
+    expect(previewRes.body.samplingSummary.totals.aktivasiSelected).toBe(25);
+    expect(previewRes.body.samplingSummary.totals.totalSelected).toBe(41);
+    expect(previewRes.body.previewRows).toHaveLength(41);
+
+    // Commit batch using exact previewed eliminationConfig (same seed -> same 41 rows)
+    const batchRes = await request(app)
+      .post('/api/cx/batches')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .field('batchName', 'SBU Sampling Batch')
+      .field('eliminationConfig', JSON.stringify(previewRes.body.suggestedEliminationConfig))
+      .attach('files', installBuf, 'InstallationList_sbu.xls')
+      .attach('files', retailBuf, 'ListTicketingRetail_sbu.xls');
+    expect(batchRes.status).toBe(201);
+    expect(batchRes.body.batch.eligibleCount).toBe(41);
+    const batchId = batchRes.body.batch.id as string;
+
+    // Activate Agent 1 and distribute randomly
+    await request(app)
+      .patch('/api/cx/agents/usr_agent_1/duty')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({ isOnDuty: true });
+    const distRes = await request(app)
+      .post(`/api/cx/batches/${batchId}/distribute`)
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({ mode: 'round_robin', agentIds: ['usr_agent_1'] });
+    expect(distRes.status).toBe(200);
+    expect(distRes.body.assignedCount).toBe(41);
+
+    const bucketRes = await request(app)
+      .get(`/api/cx/tickets?batchId=${batchId}&scope=assigned&pageSize=100`)
+      .set('Authorization', `Bearer ${agent1Token}`);
+    const items = bucketRes.body.items as CxTicketRecord[];
+    const gangTickets = items.filter((t) => (t.ticketNo ?? '').startsWith('RPH-'));
+    const aktTickets = items.filter((t) => (t.ticketNo ?? '').startsWith('A-JKT-'));
+    expect(gangTickets).toHaveLength(16);
+    expect(aktTickets).toHaveLength(25);
+
+    // 1. Gangguan Completed FULL final survey + MyICON Berhasil -> counts Call (+1), Success (+1), MyICON (+1)
+    await request(app)
+      .patch(`/api/cx/tickets/${gangTickets[0]!.id}/form`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        conformityStatus: 'sesuai',
+        callStatus: 'completed',
+        formAnswers: {
+          formVersion: 'gangguan_v1',
+          sbu: 'Bali dan Nusa Tenggara',
+          berhasilTerhubung: 'Ya',
+          icrmSudahHubungkanMyIcon: 'Belum',
+          statusHubungkanAkun: 'Berhasil',
+          csatScore: 4,
+          npsScore: 9,
+          statusKelengkapan: 'Lengkap',
+        },
+      });
+
+    // 2. Gangguan Callback (masih dalam form / terputus Cut Off) where MyICON+ was guided Berhasil -> counts Call (+1), MyICON (+1), NOT Success Call
+    await request(app)
+      .patch(`/api/cx/tickets/${gangTickets[1]!.id}/form`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        conformityStatus: 'belum_terkonfirmasi',
+        callStatus: 'callback',
+        formAnswers: {
+          formVersion: 'gangguan_v1',
+          sbu: 'Bali dan Nusa Tenggara',
+          berhasilTerhubung: 'Ya',
+          icrmSudahHubungkanMyIcon: 'Belum',
+          statusHubungkanAkun: 'Berhasil',
+          cutOffFromSection: 'sec_24',
+          statusKelengkapan: 'Tidak lengkap',
+        },
+      });
+
+    // 3. Gangguan Callback that FAILED later (disconnected) even with old statusHubungkanAkun='Berhasil' / puasMyIcon='Ya' -> EXCLUDED!
+    await request(app)
+      .patch(`/api/cx/tickets/${gangTickets[2]!.id}/form`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({
+        serviceType: 'keluhan',
+        callOutcome: 'tidak_diangkat',
+        conformityStatus: 'belum_terkonfirmasi',
+        callStatus: 'disconnected',
+        formAnswers: {
+          formVersion: 'gangguan_v1',
+          sbu: 'Bali dan Nusa Tenggara',
+          berhasilTerhubung: 'Tidak',
+          puasMyIcon: 'Ya',
+          statusHubungkanAkun: 'Berhasil',
+          statusKelengkapan: 'Tidak lengkap',
+        },
+      });
+
+    // 3b. Gangguan with existing MyICON+ account marked Puas='Ya' -> counts Call (+1), Success (+1), Puas (+1)
+    await request(app)
+      .patch(`/api/cx/tickets/${gangTickets[3]!.id}/form`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        conformityStatus: 'sesuai',
+        callStatus: 'completed',
+        formAnswers: {
+          formVersion: 'gangguan_v1',
+          sbu: 'Bali dan Nusa Tenggara',
+          berhasilTerhubung: 'Ya',
+          icrmSudahHubungkanMyIcon: 'Sudah',
+          puasMyIcon: 'Ya',
+          csatScore: 4,
+          npsScore: 9,
+          statusKelengkapan: 'Lengkap',
+        },
+      });
+
+    // 3c. Gangguan callback with existing MyICON+ account marked Puas='Tidak' -> counts Call (+1), Tidak Puas (+1)
+    await request(app)
+      .patch(`/api/cx/tickets/${gangTickets[4]!.id}/form`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        conformityStatus: 'belum_terkonfirmasi',
+        callStatus: 'callback',
+        formAnswers: {
+          formVersion: 'gangguan_v1',
+          sbu: 'Bali dan Nusa Tenggara',
+          berhasilTerhubung: 'Ya',
+          icrmSudahHubungkanMyIcon: 'Sudah',
+          puasMyIcon: 'Tidak',
+          statusKelengkapan: 'Tidak lengkap',
+        },
+      });
+
+    // 4. Aktivasi Completed connected call that exited early ("Belum normal" / no CSAT & Tidak lengkap) -> counts Call (+1), NOT Success Call
+    await request(app)
+      .patch(`/api/cx/tickets/${aktTickets[0]!.id}/form`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({
+        serviceType: 'new_activation',
+        callOutcome: 'tersambung',
+        conformityStatus: 'tidak_sesuai',
+        discrepancyReason: 'Layanan belum bisa digunakan',
+        callStatus: 'completed',
+        formAnswers: {
+          formVersion: 'aktivasi_v1',
+          sbu: 'Jakarta dan Banten',
+          berhasilTerhubung: 'Ya',
+          layananBisaDigunakan: 'Tidak bisa',
+          statusKelengkapan: 'Tidak lengkap',
+        },
+      });
+
+    // 5. Aktivasi Completed FULL final survey -> counts Call (+1) AND Success Call (+1)
+    await request(app)
+      .patch(`/api/cx/tickets/${aktTickets[1]!.id}/form`)
+      .set('Authorization', `Bearer ${agent1Token}`)
+      .send({
+        serviceType: 'new_activation',
+        callOutcome: 'tersambung',
+        conformityStatus: 'sesuai',
+        callStatus: 'completed',
+        formAnswers: {
+          formVersion: 'aktivasi_v1',
+          sbu: 'Jakarta dan Banten',
+          berhasilTerhubung: 'Ya',
+          layananBisaDigunakan: 'Bisa',
+          csatScore: 4,
+          npsScore: 10,
+          statusKelengkapan: 'Lengkap',
+        },
+      });
+
+    const dashRes = await request(app)
+      .get(`/api/cx/dashboard?batchId=${batchId}`)
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(dashRes.status).toBe(200);
+
+    const { sbuReport, myIconTrend } = dashRes.body.summary;
+    const baliGang = sbuReport.gangguan.rows.find((r: { sbu: string }) => r.sbu === 'Bali dan Nusa Tenggara');
+    expect(baliGang.pencapaianCall).toBe(4); // gang[0], gang[1], gang[3], gang[4]; excludes gang[2] disconnected
+    expect(baliGang.pencapaianSuccessCall).toBe(2); // gang[0] + gang[3]
+    expect(baliGang.successCallPct).toBe(50);
+
+    const jktAkt = sbuReport.aktivasi.rows.find((r: { sbu: string }) => r.sbu === 'Jakarta dan Banten');
+    expect(jktAkt.pencapaianCall).toBe(2);
+    expect(jktAkt.pencapaianSuccessCall).toBe(1);
+    expect(jktAkt.successCallPct).toBe(50);
+
+    expect(sbuReport.combined.totals.targetSampling).toBe(400);
+    expect(sbuReport.combined.totals.targetSuccessCall).toBe(27);
+    expect(sbuReport.combined.totals.pencapaianCall).toBe(6);
+    expect(sbuReport.combined.totals.pencapaianSuccessCall).toBe(3);
+    expect(sbuReport.combined.totals.successCallPct).toBe(50);
+
+    // Red line (`dailyConnected` / `totalCallConnected`) = all connected calls (`6`),
+    // while Blue bars (`cumulativeConnected` / `totalNewConnected`) = MyICON+ form links (`2`, incl. active callback, excl. disconnected)
+    // and MyICON+ satisfaction series count `puasMyIcon='Ya'` (`1`) vs `Tidak` (`1`), excluding disconnected gang[2].
+    expect(myIconTrend.baselineConnected).toBe(2200);
+    expect(myIconTrend.totalCallConnected).toBe(6);
+    expect(myIconTrend.totalNewConnected).toBe(2);
+    expect(myIconTrend.totalSatisfied).toBe(1);
+    expect(myIconTrend.totalUnsatisfied).toBe(1);
+    expect(myIconTrend.currentAccumulation).toBe(2202);
+    expect(myIconTrend.points.length).toBeGreaterThanOrEqual(7);
+    const todayPoint = myIconTrend.points[myIconTrend.points.length - 1];
+    expect(todayPoint.dailyConnected).toBe(6);
+    expect(todayPoint.dailyMyIconAdded).toBe(2);
+    expect(todayPoint.myIconSatisfied).toBe(1);
+    expect(todayPoint.myIconUnsatisfied).toBe(1);
+    expect(todayPoint.cumulativeConnected).toBe(2202);
+  });
+
+  it('auto-eliminates tickets already in an agent bucket or previously worked during preview, upload, and distribution', async () => {
+    const { app } = createCxTestEnv();
+
+    const tlLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'tl_cx', password: 'tl123' });
+    expect(tlLogin.status).toBe(200);
+    const tlToken = tlLogin.body.token as string;
+
+    const agLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'agent1', password: 'agent123' });
+    expect(agLogin.status).toBe(200);
+    const agToken = agLogin.body.token as string;
+
+    await request(app)
+      .patch('/api/cx/agents/usr_agent_1/duty')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({ isOnDuty: true });
+
+    const makeWorkbook = async (ticketNos: string[]) => {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('Tiket');
+      ws.addRow(['No Tiket', 'Nama Customer', 'No HP', 'Kategori', 'Status']);
+      ticketNos.forEach((no, idx) => {
+        ws.addRow([no, `Pelanggan ${idx + 1}`, `081200001${idx}`, 'Gangguan', 'Open']);
+      });
+      return Buffer.from(await wb.xlsx.writeBuffer());
+    };
+
+    // 1. Batch 1: TKT-100 & TKT-200 distributed to agent1; mark TKT-100 worked (completed)
+    const buf1 = await makeWorkbook(['TKT-100', 'TKT-200']);
+    const batch1Res = await request(app)
+      .post('/api/cx/batches')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .field('batchName', 'Batch 1')
+      .attach('file', buf1, 'batch1.xlsx');
+    expect(batch1Res.status).toBe(201);
+    const batch1Id = batch1Res.body.batch.id as string;
+
+    const dist1Res = await request(app)
+      .post(`/api/cx/batches/${batch1Id}/distribute`)
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({ mode: 'round_robin', agentIds: ['usr_agent_1'] });
+    expect(dist1Res.status).toBe(200);
+    expect(dist1Res.body.assignedCount).toBe(2);
+
+    const bucketRes = await request(app)
+      .get(`/api/cx/tickets?batchId=${batch1Id}&scope=bucket&assignedTo=me`)
+      .set('Authorization', `Bearer ${agToken}`);
+    expect(bucketRes.status).toBe(200);
+    const tkt100 = (bucketRes.body.items as CxTicketRecord[]).find((t) => t.ticketNo === 'TKT-100');
+    expect(tkt100).toBeTruthy();
+
+    const submitRes = await request(app)
+      .patch(`/api/cx/tickets/${tkt100!.id}/form`)
+      .set('Authorization', `Bearer ${agToken}`)
+      .send({
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        conformityStatus: 'sesuai',
+        callStatus: 'completed',
+      });
+    expect(submitRes.status).toBe(200);
+
+    // 2. Preview & Upload Batch 2 containing worked TKT-100, bucketed TKT-200, and fresh TKT-300
+    const buf2 = await makeWorkbook(['TKT-100', 'TKT-200', 'TKT-300']);
+    const preview2Res = await request(app)
+      .post('/api/cx/upload/preview')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .attach('file', buf2, 'batch2.xlsx');
+    expect(preview2Res.status).toBe(200);
+    expect(preview2Res.body.suggestedEliminationSummary.autoEliminatedRedundantCount).toBe(2);
+    expect(preview2Res.body.suggestedEliminationSummary.eligibleCount).toBe(1);
+    expect(preview2Res.body.suggestedEliminationSummary.eliminatedCount).toBe(2);
+
+    const batch2Res = await request(app)
+      .post('/api/cx/batches')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .field('batchName', 'Batch 2')
+      .attach('file', buf2, 'batch2.xlsx');
+    expect(batch2Res.status).toBe(201);
+    expect(batch2Res.body.batch.eligibleCount).toBe(1);
+    expect(batch2Res.body.batch.eliminatedCount).toBe(2);
+
+    const batch2ElimRes = await request(app)
+      .get(`/api/cx/tickets?batchId=${batch2Res.body.batch.id}&scope=eliminated`)
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(batch2ElimRes.status).toBe(200);
+    expect(batch2ElimRes.body.items).toHaveLength(2);
+    expect(
+      (batch2ElimRes.body.items as CxTicketRecord[]).every(
+        (t) => t.eliminationReason === AUTO_REDUNDANT_ELIMINATION_REASON,
+      ),
+    ).toBe(true);
+
+    // 3. Distribution-time anti-redundancy across pending batches and intra-pool duplicates
+    const buf3 = await makeWorkbook(['TKT-400', 'TKT-500']);
+    const buf4 = await makeWorkbook(['TKT-400', 'TKT-400', 'TKT-500', 'TKT-600']);
+    const buf5 = await makeWorkbook(['TKT-600']);
+
+    const b3Res = await request(app)
+      .post('/api/cx/batches')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .field('batchName', 'Batch 3')
+      .attach('file', buf3, 'batch3.xlsx');
+    const b4Res = await request(app)
+      .post('/api/cx/batches')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .field('batchName', 'Batch 4')
+      .attach('file', buf4, 'batch4.xlsx');
+    const b5Res = await request(app)
+      .post('/api/cx/batches')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .field('batchName', 'Batch 5')
+      .attach('file', buf5, 'batch5.xlsx');
+    expect(b3Res.status).toBe(201);
+    expect(b4Res.status).toBe(201);
+    expect(b5Res.status).toBe(201);
+
+    // Distribute Batch 3 first -> occupies TKT-400 & TKT-500
+    const dist3Res = await request(app)
+      .post(`/api/cx/batches/${b3Res.body.batch.id}/distribute`)
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({ mode: 'round_robin', agentIds: ['usr_agent_1'] });
+    expect(dist3Res.status).toBe(200);
+    expect(dist3Res.body.assignedCount).toBe(2);
+
+    // Distribute Batch 4 -> TKT-400 (x2) & TKT-500 auto-eliminated, only TKT-600 distributed
+    const dist4Res = await request(app)
+      .post(`/api/cx/batches/${b4Res.body.batch.id}/distribute`)
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({ mode: 'round_robin', agentIds: ['usr_agent_1'] });
+    expect(dist4Res.status).toBe(200);
+    expect(dist4Res.body.assignedCount).toBe(1);
+    expect(dist4Res.body.autoEliminatedCount).toBe(3);
+    expect(dist4Res.body.batch.eligibleCount).toBe(1);
+    expect(dist4Res.body.batch.eliminatedCount).toBe(3);
+    expect(dist4Res.body.batch.distributedCount).toBe(1);
+
+    // Distribute Batch 5 (only TKT-600, now occupied) -> 400 NO_ELIGIBLE_TICKETS and auto-eliminates it
+    const dist5Res = await request(app)
+      .post(`/api/cx/batches/${b5Res.body.batch.id}/distribute`)
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({ mode: 'round_robin', agentIds: ['usr_agent_1'] });
+    expect(dist5Res.status).toBe(400);
+    expect(dist5Res.body.error.code).toBe('NO_ELIGIBLE_TICKETS');
+
+    const b5BatchesRes = await request(app)
+      .get('/api/cx/batches')
+      .set('Authorization', `Bearer ${tlToken}`);
+    const b5After = (b5BatchesRes.body.batches as CxBatchRecord[]).find(
+      (b) => b.id === b5Res.body.batch.id,
+    );
+    expect(b5After?.eligibleCount).toBe(0);
+    expect(b5After?.eliminatedCount).toBe(1);
+  });
+
+  it('allows deleting single/bulk bucket tickets with owner checks, updates batch totals, and frees deleted ticket numbers', async () => {
+    const { app } = createCxTestEnv();
+
+    const tlLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'tl_cx', password: 'tl123' });
+    const ag1Login = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'agent1', password: 'agent123' });
+    const ag2Login = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'agent2', password: 'agent123' });
+
+    const tlToken = tlLogin.body.token as string;
+    const ag1Token = ag1Login.body.token as string;
+    const ag2Token = ag2Login.body.token as string;
+
+    await request(app)
+      .patch('/api/cx/agents/usr_agent_1/duty')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({ isOnDuty: true });
+    await request(app)
+      .patch('/api/cx/agents/usr_agent_2/duty')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({ isOnDuty: true });
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Tiket');
+    ws.addRow(['No Tiket', 'Nama Customer', 'No HP', 'Kategori', 'Status']);
+    ws.addRow(['TKT-DEL-1', 'Satu', '08111', 'Gangguan', 'Open']);
+    ws.addRow(['TKT-DEL-2', 'Dua', '08222', 'Gangguan', 'Open']);
+    ws.addRow(['TKT-DEL-3', 'Tiga', '08333', 'Gangguan', 'Open']);
+    ws.addRow(['TKT-DEL-4', 'Empat', '08444', 'Gangguan', 'Open']);
+    const buf = Buffer.from(await wb.xlsx.writeBuffer());
+
+    const batchRes = await request(app)
+      .post('/api/cx/batches')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .field('batchName', 'Batch Delete Test')
+      .attach('file', buf, 'delete_test.xlsx');
+    expect(batchRes.status).toBe(201);
+    const batchId = batchRes.body.batch.id as string;
+
+    const distRes = await request(app)
+      .post(`/api/cx/batches/${batchId}/distribute`)
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({
+        mode: 'per_agent_quota',
+        agentIds: ['usr_agent_1', 'usr_agent_2'],
+        perAgentQuotas: { usr_agent_1: 3, usr_agent_2: 1 },
+      });
+    expect(distRes.status).toBe(200);
+    expect(distRes.body.assignedCount).toBe(4);
+
+    const ag1Bucket = await request(app)
+      .get('/api/cx/tickets?scope=bucket&assignedTo=me')
+      .set('Authorization', `Bearer ${ag1Token}`);
+    const ag2Bucket = await request(app)
+      .get('/api/cx/tickets?scope=bucket&assignedTo=me')
+      .set('Authorization', `Bearer ${ag2Token}`);
+    const ag1Items = ag1Bucket.body.items as CxTicketRecord[];
+    const ag2Items = ag2Bucket.body.items as CxTicketRecord[];
+    expect(ag1Items).toHaveLength(3);
+    expect(ag2Items).toHaveLength(1);
+
+    // Agent 2 cannot delete Agent 1's ticket (single or mixed bulk)
+    const forbidSingle = await request(app)
+      .delete(`/api/cx/tickets/${ag1Items[0]!.id}`)
+      .set('Authorization', `Bearer ${ag2Token}`);
+    expect(forbidSingle.status).toBe(403);
+
+    const forbidMixedBulk = await request(app)
+      .post('/api/cx/tickets/bulk-delete')
+      .set('Authorization', `Bearer ${ag2Token}`)
+      .send({ ticketIds: [ag2Items[0]!.id, ag1Items[0]!.id] });
+    expect(forbidMixedBulk.status).toBe(403);
+
+    // Single delete by owner Agent 1 succeeds
+    const deletedTicketNo = ag1Items[0]!.ticketNo!;
+    const delSingleRes = await request(app)
+      .delete(`/api/cx/tickets/${ag1Items[0]!.id}`)
+      .set('Authorization', `Bearer ${ag1Token}`);
+    expect(delSingleRes.status).toBe(200);
+    expect(delSingleRes.body.deletedCount).toBe(1);
+
+    // Bulk delete remaining 2 tickets by owner Agent 1 succeeds
+    const delBulkRes = await request(app)
+      .post('/api/cx/tickets/bulk-delete')
+      .set('Authorization', `Bearer ${ag1Token}`)
+      .send({ ticketIds: [ag1Items[1]!.id, ag1Items[2]!.id] });
+    expect(delBulkRes.status).toBe(200);
+    expect(delBulkRes.body.deletedCount).toBe(2);
+
+    // Deleted ticket number can now be re-uploaded without redundancy elimination
+    const reupWb = new ExcelJS.Workbook();
+    const reupWs = reupWb.addWorksheet('Tiket');
+    reupWs.addRow(['No Tiket', 'Nama Customer', 'No HP', 'Kategori', 'Status']);
+    reupWs.addRow([deletedTicketNo, 'Satu Lagi', '08111', 'Gangguan', 'Open']);
+    reupWs.addRow([ag2Items[0]!.ticketNo!, 'Masih Di Agent 2', '08444', 'Gangguan', 'Open']);
+    const reupBuf = Buffer.from(await reupWb.xlsx.writeBuffer());
+
+    const rePreviewRes = await request(app)
+      .post('/api/cx/upload/preview')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .attach('file', reupBuf, 'reupload.xlsx');
+    expect(rePreviewRes.status).toBe(200);
+    expect(rePreviewRes.body.suggestedEliminationSummary.autoEliminatedRedundantCount).toBe(1);
+    expect(rePreviewRes.body.suggestedEliminationSummary.eligibleCount).toBe(1);
+
+    // Team Leader CX can delete Agent 2's ticket even as supervisor, leaving 0 distributed tickets
+    const tlDelRes = await request(app)
+      .delete(`/api/cx/tickets/${ag2Items[0]!.id}`)
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(tlDelRes.status).toBe(200);
+
+    const batchesAfter = await request(app)
+      .get('/api/cx/batches')
+      .set('Authorization', `Bearer ${tlToken}`);
+    const batchAfter = (batchesAfter.body.batches as CxBatchRecord[]).find((b) => b.id === batchId);
+    expect(batchAfter?.totalRows).toBe(0);
+    expect(batchAfter?.eligibleCount).toBe(0);
+    expect(batchAfter?.distributedCount).toBe(0);
   });
 });
