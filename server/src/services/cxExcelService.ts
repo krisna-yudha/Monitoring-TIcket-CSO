@@ -5,6 +5,7 @@ import type {
   CxColumnMapping,
   CxEliminationConfig,
   CxEliminationFilterRule,
+  CxMyIconContactedMetricSource,
   CxSbuTargetConfig,
   CxTicketRecord,
   SpreadsheetColumn,
@@ -1215,4 +1216,210 @@ export function buildCxResultsCsv(
     data: rows,
   });
   return `\uFEFF${csv}`;
+}
+
+export interface CxShiftReportExportPayload {
+  reportDateLabel: string;
+  trendStartLabel: string;
+  trendEndLabel: string;
+  scopeLabel: string;
+  teamLabel: string;
+  officerCount: number;
+  existingSurvey: {
+    aktivasiSuccess: number;
+    aktivasiRespondensi: number;
+    gangguanSuccess: number;
+    gangguanRespondensi: number;
+    totalSuccess: number;
+    totalRespondensi: number;
+  };
+  voip?: {
+    enabled: boolean;
+    dailySuccess: number;
+    dailyTotal: number;
+    sinceDateLabel: string;
+    cumulativeSuccess: number;
+    cumulativeTotal: number;
+  };
+  includeMyIconLinkage: boolean;
+  includeMyIconSatisfaction: boolean;
+  includeVoipDaily: boolean;
+  myIconContactedSource: CxMyIconContactedMetricSource;
+  dailyRows: Array<{
+    label: string;
+    myIconLinkedCount: number;
+    contactedCount: number;
+    myIconSatisfiedCount: number;
+    myIconUnsatisfiedCount: number;
+    voipSatisfiedCount: number;
+    voipUnsatisfiedCount: number;
+  }>;
+  notes: string[];
+  renderedText: string;
+}
+
+function formatRatioPct(numerator: number, denominator: number): string {
+  if (denominator <= 0) return '0%';
+  return `${Math.round((numerator / denominator) * 100)}%`;
+}
+
+export async function buildCxShiftReportWorkbook(
+  payload: CxShiftReportExportPayload,
+): Promise<Buffer> {
+  const workbook = new ExcelJS.Workbook();
+  const summarySheet = workbook.addWorksheet('Laporan Off-Duty');
+
+  const addSafeRow = (cells: Array<string | number>) =>
+    summarySheet.addRow(
+      cells.map((v) =>
+        typeof v === 'number' ? v : sanitizeSpreadsheetFormulaValue(String(v ?? '')),
+      ),
+    );
+
+  const titleRow = addSafeRow(['Laporan Off-Duty Customer Experience']);
+  titleRow.font = { bold: true, size: 13 };
+  addSafeRow(['Tanggal Laporan', payload.reportDateLabel]);
+  addSafeRow(['Rentang Tren Harian', `${payload.trendStartLabel} - ${payload.trendEndLabel}`]);
+  addSafeRow(['Cakupan', payload.scopeLabel]);
+  addSafeRow(['Nama Tim', payload.teamLabel]);
+  addSafeRow(['Jumlah CSO On-Duty', payload.officerCount]);
+  addSafeRow([]);
+
+  const existingHeader = addSafeRow([
+    'Survei Kepuasan Pelanggan Existing',
+    'Success Call',
+    'Respondensi',
+    'Persentase Success',
+  ]);
+  existingHeader.font = { bold: true };
+  addSafeRow([
+    'Aktivasi',
+    payload.existingSurvey.aktivasiSuccess,
+    payload.existingSurvey.aktivasiRespondensi,
+    formatRatioPct(
+      payload.existingSurvey.aktivasiSuccess,
+      payload.existingSurvey.aktivasiRespondensi,
+    ),
+  ]);
+  addSafeRow([
+    'Gangguan',
+    payload.existingSurvey.gangguanSuccess,
+    payload.existingSurvey.gangguanRespondensi,
+    formatRatioPct(
+      payload.existingSurvey.gangguanSuccess,
+      payload.existingSurvey.gangguanRespondensi,
+    ),
+  ]);
+  const totalExistingRow = addSafeRow([
+    'Total Aktivasi & Gangguan',
+    payload.existingSurvey.totalSuccess,
+    payload.existingSurvey.totalRespondensi,
+    formatRatioPct(payload.existingSurvey.totalSuccess, payload.existingSurvey.totalRespondensi),
+  ]);
+  totalExistingRow.font = { bold: true };
+
+  if (payload.voip?.enabled) {
+    addSafeRow([]);
+    const voipHeader = addSafeRow(['Survei Kualitas Suara VoIP MyICON+', 'Success Call', 'Respondensi', 'Persentase Success']);
+    voipHeader.font = { bold: true };
+    addSafeRow([
+      `Hari Ini (${payload.reportDateLabel})`,
+      payload.voip.dailySuccess,
+      payload.voip.dailyTotal,
+      formatRatioPct(payload.voip.dailySuccess, payload.voip.dailyTotal),
+    ]);
+    addSafeRow([
+      `Akumulasi Sejak ${payload.voip.sinceDateLabel}`,
+      payload.voip.cumulativeSuccess,
+      payload.voip.cumulativeTotal,
+      formatRatioPct(payload.voip.cumulativeSuccess, payload.voip.cumulativeTotal),
+    ]);
+  }
+
+  addSafeRow([]);
+  const noteHeader = addSafeRow(['Catatan (Note)']);
+  noteHeader.font = { bold: true };
+  addSafeRow([`Pada tanggal ${payload.reportDateLabel}. Tim CX terdapat ${payload.officerCount} Customer Service Officer.`]);
+  for (const note of payload.notes) {
+    if (note.trim()) {
+      addSafeRow([note.trim()]);
+    }
+  }
+
+  addSafeRow([]);
+  const textHeader = addSafeRow(['Template Teks Siap Kirim']);
+  textHeader.font = { bold: true };
+  for (const line of payload.renderedText.split(/\r?\n/)) {
+    addSafeRow([line]);
+  }
+
+  summarySheet.getColumn(1).width = 48;
+  summarySheet.getColumn(2).width = 22;
+  summarySheet.getColumn(3).width = 18;
+  summarySheet.getColumn(4).width = 20;
+
+  // Sheet 2: Rekap Harian
+  const dailySheet = workbook.addWorksheet('Rekap Harian', {
+    views: [{ state: 'frozen', ySplit: 1 }],
+  });
+  const contactedColTitle =
+    payload.myIconContactedSource === 'myicon_users'
+      ? 'Pengguna MyICON+ Dihubungi (Form)'
+      : 'Pelanggan MyICON+ Dihubungi (Terhubung)';
+
+  const headers: string[] = ['Tanggal'];
+  if (payload.includeMyIconLinkage) headers.push('Berhasil Menghubungkan MyICON+');
+  if (payload.includeMyIconSatisfaction) {
+    headers.push(contactedColTitle, 'MyICON+ Puas', 'MyICON+ Tidak Puas');
+  }
+  if (payload.includeVoipDaily) {
+    headers.push('VoIP Puas', 'VoIP Tidak Puas');
+  }
+
+  const dailyHeaderRow = dailySheet.addRow(headers.map((h) => sanitizeSpreadsheetFormulaValue(h)));
+  dailyHeaderRow.font = { bold: true };
+
+  let sumLinked = 0;
+  let sumContacted = 0;
+  let sumMyIconSat = 0;
+  let sumMyIconUnsat = 0;
+  let sumVoipSat = 0;
+  let sumVoipUnsat = 0;
+
+  for (const r of payload.dailyRows) {
+    sumLinked += r.myIconLinkedCount;
+    sumContacted += r.contactedCount;
+    sumMyIconSat += r.myIconSatisfiedCount;
+    sumMyIconUnsat += r.myIconUnsatisfiedCount;
+    sumVoipSat += r.voipSatisfiedCount;
+    sumVoipUnsat += r.voipUnsatisfiedCount;
+
+    const rowVals: Array<string | number> = [sanitizeSpreadsheetFormulaValue(r.label)];
+    if (payload.includeMyIconLinkage) rowVals.push(r.myIconLinkedCount);
+    if (payload.includeMyIconSatisfaction) {
+      rowVals.push(r.contactedCount, r.myIconSatisfiedCount, r.myIconUnsatisfiedCount);
+    }
+    if (payload.includeVoipDaily) {
+      rowVals.push(r.voipSatisfiedCount, r.voipUnsatisfiedCount);
+    }
+    dailySheet.addRow(rowVals);
+  }
+
+  const totalRowVals: Array<string | number> = ['Total'];
+  if (payload.includeMyIconLinkage) totalRowVals.push(sumLinked);
+  if (payload.includeMyIconSatisfaction) {
+    totalRowVals.push(sumContacted, sumMyIconSat, sumMyIconUnsat);
+  }
+  if (payload.includeVoipDaily) {
+    totalRowVals.push(sumVoipSat, sumVoipUnsat);
+  }
+  const totalDailyRow = dailySheet.addRow(totalRowVals);
+  totalDailyRow.font = { bold: true };
+
+  dailySheet.columns.forEach((col, idx) => {
+    col.width = idx === 0 ? 16 : 32;
+  });
+
+  const arrayBuffer = await workbook.xlsx.writeBuffer();
+  return Buffer.from(arrayBuffer);
 }

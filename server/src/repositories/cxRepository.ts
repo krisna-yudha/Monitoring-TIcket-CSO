@@ -8,7 +8,14 @@ import {
   normalizeCxTicketNo,
   resolveTicketCandidateKeys,
 } from '../services/cxEliminationService.js';
-import { computeCxSbuAndMyIconAnalytics } from '../utils/cxDashboardAnalytics.js';
+import {
+  computeCxSbuAndMyIconAnalytics,
+  formatWibDateKey,
+} from '../utils/cxDashboardAnalytics.js';
+import {
+  computeCxShiftReportData,
+  normalizeCxReportTemplateConfig,
+} from '../utils/cxShiftReport.js';
 import {
   buildDefaultSbuTargetConfig,
   normalizeSbuTargetConfig,
@@ -32,6 +39,9 @@ import type {
   CxReassignMode,
   CxSbuTargetConfig,
   CxServiceType,
+  CxShiftReportData,
+  CxShiftReportScope,
+  CxShiftReportTemplateConfig,
   CxTicketRecord,
   SpreadsheetColumn,
   UserRole,
@@ -2305,5 +2315,172 @@ export class CxRepository {
       shiftsTotalItems,
       shiftsTotalPages,
     };
+  }
+
+  async getReportTemplateConfig(): Promise<CxShiftReportTemplateConfig> {
+    const [rows] = await this.pool.query<
+      Array<RowDataPacket & { config_json: string; updated_at: string }>
+    >('SELECT config_json, updated_at FROM cx_report_template_settings WHERE id = 1 LIMIT 1');
+    const row = rows[0];
+    if (!row) {
+      return normalizeCxReportTemplateConfig(null);
+    }
+    const parsed = safeJsonParse<Record<string, unknown>>(row.config_json, {});
+    return normalizeCxReportTemplateConfig({ ...parsed, updatedAt: row.updated_at });
+  }
+
+  async updateReportTemplateConfig(
+    rawConfig: unknown,
+    actorUserId?: string | null,
+  ): Promise<CxShiftReportTemplateConfig> {
+    const now = new Date().toISOString();
+    const normalized = normalizeCxReportTemplateConfig(rawConfig);
+    const persisted: CxShiftReportTemplateConfig = {
+      ...normalized,
+      updatedAt: now,
+    };
+
+    await this.pool.query(
+      `INSERT INTO cx_report_template_settings (id, config_json, updated_by_user_id, updated_at)
+       VALUES (1, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         config_json = VALUES(config_json),
+         updated_by_user_id = VALUES(updated_by_user_id),
+         updated_at = VALUES(updated_at)`,
+      [JSON.stringify(persisted), actorUserId ?? null, now],
+    );
+
+    return persisted;
+  }
+
+  async getShiftReportData(filters?: {
+    reportDate?: string;
+    trendDays?: number;
+    dateFrom?: string;
+    dateTo?: string;
+    scope?: CxShiftReportScope;
+    targetAgentId?: string | null;
+    batchId?: string | null;
+  }): Promise<CxShiftReportData> {
+    await this.cleanupExpiredBatches();
+    const now = new Date();
+    const todayWib = formatWibDateKey(now) ?? '2026-12-29';
+    const resolvedReportDate =
+      filters?.reportDate && /^\d{4}-\d{2}-\d{2}$/.test(filters.reportDate.trim())
+        ? filters.reportDate.trim()
+        : todayWib;
+
+    const ticketClauses = ['is_eliminated = 0'];
+    const ticketParams: unknown[] = [];
+    if (filters?.batchId) {
+      ticketClauses.push('batch_id = ?');
+      ticketParams.push(filters.batchId);
+    }
+    if (filters?.scope === 'agent' && filters.targetAgentId) {
+      ticketClauses.push('assigned_to_user_id = ?');
+      ticketParams.push(filters.targetAgentId);
+    }
+
+    const [[ticketRows], [agentRows], [logRows], templateConfig] = await Promise.all([
+      this.pool.query<
+        Array<
+          RowDataPacket & {
+            batch_id: string;
+            cells_json: string;
+            is_eliminated: number;
+            distribution_status: 'unassigned' | 'assigned';
+            assigned_to_user_id: string | null;
+            assigned_at: string | null;
+            call_status: CxCallStatus;
+            service_type: CxServiceType | null;
+            call_outcome: CxCallOutcome | null;
+            source_category: string | null;
+            form_answers_json: string | null;
+            form_submitted_at: string | null;
+            form_updated_at: string | null;
+            updated_at: string;
+          }
+        >
+      >(
+        `SELECT batch_id, cells_json, is_eliminated, distribution_status,
+                assigned_to_user_id, assigned_at, call_status, service_type,
+                call_outcome, source_category, form_answers_json,
+                form_submitted_at, form_updated_at, updated_at
+         FROM cx_tickets
+         WHERE ${ticketClauses.join(' AND ')}`,
+        ticketParams,
+      ),
+      this.pool.query<
+        Array<
+          RowDataPacket & {
+            id: string;
+            name: string;
+            is_active: number;
+            is_on_duty: number;
+          }
+        >
+      >("SELECT id, name, is_active, is_on_duty FROM users WHERE role = 'agent'"),
+      this.pool.query<
+        Array<
+          RowDataPacket & {
+            agent_user_id: string;
+            agent_name: string;
+            event_type: CxAgentActivityEventType;
+            created_at: string;
+          }
+        >
+      >(
+        `SELECT agent_user_id, agent_name, event_type, created_at
+         FROM cx_agent_activity_logs
+         WHERE event_type IN ('on_duty', 'end_shift')
+           AND created_at >= ?
+           AND created_at <= ?`,
+        [
+          parseWibDateBound(resolvedReportDate, 'start'),
+          parseWibDateBound(resolvedReportDate, 'end'),
+        ],
+      ),
+      this.getReportTemplateConfig(),
+    ]);
+
+    return computeCxShiftReportData({
+      tickets: ticketRows.map((r) => ({
+        batchId: r.batch_id,
+        cells: safeJsonParse<Record<string, string>>(r.cells_json, {}),
+        isEliminated: Boolean(r.is_eliminated),
+        distributionStatus: r.distribution_status,
+        assignedToUserId: r.assigned_to_user_id,
+        assignedAt: r.assigned_at,
+        callStatus: r.call_status,
+        serviceType: r.service_type,
+        callOutcome: r.call_outcome,
+        sourceCategory: r.source_category,
+        formAnswers: safeJsonParse<CxGangguanFormAnswers | null>(r.form_answers_json ?? null, null),
+        formSubmittedAt: r.form_submitted_at,
+        formUpdatedAt: r.form_updated_at,
+        updatedAt: r.updated_at,
+      })),
+      agents: agentRows.map((a) => ({
+        id: a.id,
+        name: a.name,
+        isActive: Boolean(a.is_active),
+        isOnDuty: Boolean(a.is_on_duty),
+      })),
+      activityLogs: logRows.map((l) => ({
+        agentUserId: l.agent_user_id,
+        agentName: l.agent_name,
+        eventType: l.event_type,
+        createdAt: l.created_at,
+      })),
+      templateConfig,
+      reportDate: resolvedReportDate,
+      trendDays: filters?.trendDays,
+      dateFrom: filters?.dateFrom,
+      dateTo: filters?.dateTo,
+      scope: filters?.scope,
+      targetAgentId: filters?.targetAgentId,
+      batchId: filters?.batchId,
+      now,
+    });
   }
 }

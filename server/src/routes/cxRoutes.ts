@@ -13,9 +13,11 @@ import { evaluateCxElimination } from '../services/cxEliminationService.js';
 import {
   buildCxResultsCsv,
   buildCxResultsWorkbook,
+  buildCxShiftReportWorkbook,
   buildDefaultFrdEliminationConfig,
   combineParsedExcelWorksheets,
   parseXlsxBuffer,
+  type CxShiftReportExportPayload,
 } from '../services/cxExcelService.js';
 import type {
   CxCallOutcome,
@@ -25,9 +27,11 @@ import type {
   CxDistributionMode,
   CxEliminationConfig,
   CxGangguanFormAnswers,
+  CxMyIconContactedMetricSource,
   CxReassignMode,
   CxSamplingConfig,
   CxServiceType,
+  CxShiftReportScope,
 } from '../types/domain.js';
 
 function normalizeFormAnswers(raw: unknown): CxGangguanFormAnswers | null | undefined {
@@ -1083,6 +1087,158 @@ const requireCxSupervisor = requireRole('team_leader', 'admin');
         pageSize: Number.isFinite(pageSize) ? pageSize : 25,
       });
       res.json(logs);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Off-Duty Shift Report & Flexible Template Settings ---
+  router.get('/report-template', async (_req, res, next) => {
+    try {
+      const targetConfig = await cxRepo.getReportTemplateConfig();
+      res.json({ config: targetConfig });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/report-template', requireCxSupervisor, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const updated = await cxRepo.updateReportTemplateConfig(req.body, req.user?.sub ?? null);
+      res.json({ config: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/shift-report', async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const reportDate =
+        typeof req.query.reportDate === 'string' && req.query.reportDate.trim()
+          ? req.query.reportDate.trim()
+          : undefined;
+      const dateFrom =
+        typeof req.query.dateFrom === 'string' && req.query.dateFrom.trim()
+          ? req.query.dateFrom.trim()
+          : undefined;
+      const dateTo =
+        typeof req.query.dateTo === 'string' && req.query.dateTo.trim()
+          ? req.query.dateTo.trim()
+          : undefined;
+      const batchId =
+        typeof req.query.batchId === 'string' && req.query.batchId.trim()
+          ? req.query.batchId.trim()
+          : undefined;
+      const rawTrendDays = Number(req.query.trendDays);
+      const trendDays = Number.isFinite(rawTrendDays) ? rawTrendDays : undefined;
+      const scope: CxShiftReportScope = req.query.scope === 'agent' ? 'agent' : 'team';
+      const requestedAgentId =
+        typeof req.query.agentId === 'string' && req.query.agentId.trim()
+          ? req.query.agentId.trim()
+          : undefined;
+      const targetAgentId =
+        scope === 'agent'
+          ? req.user?.role === 'agent'
+            ? req.user.sub
+            : (requestedAgentId ?? req.user?.sub ?? null)
+          : null;
+
+      const report = await cxRepo.getShiftReportData({
+        reportDate,
+        trendDays,
+        dateFrom,
+        dateTo,
+        scope,
+        targetAgentId,
+        batchId: batchId ?? null,
+      });
+      res.json({ report });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/shift-report/export', async (req, res, next) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const toNonNeg = (v: unknown) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+      };
+      const ex =
+        body.existingSurvey && typeof body.existingSurvey === 'object'
+          ? (body.existingSurvey as Record<string, unknown>)
+          : {};
+      const voipRaw =
+        body.voip && typeof body.voip === 'object' ? (body.voip as Record<string, unknown>) : null;
+      const dailyRaw = Array.isArray(body.dailyRows) ? body.dailyRows : [];
+      const notesRaw = Array.isArray(body.notes) ? body.notes : [];
+      const source: CxMyIconContactedMetricSource =
+        body.myIconContactedSource === 'myicon_users' ? 'myicon_users' : 'connected_calls';
+
+      const payload: CxShiftReportExportPayload = {
+        reportDateLabel: String(body.reportDateLabel ?? '').slice(0, 80) || '-',
+        trendStartLabel: String(body.trendStartLabel ?? '').slice(0, 40) || '-',
+        trendEndLabel: String(body.trendEndLabel ?? '').slice(0, 40) || '-',
+        scopeLabel: String(body.scopeLabel ?? '').slice(0, 80) || 'Tim CX',
+        teamLabel: String(body.teamLabel ?? '').slice(0, 120) || 'Tim Customer Experience CC ICONNET',
+        officerCount: toNonNeg(body.officerCount),
+        existingSurvey: {
+          aktivasiSuccess: toNonNeg(ex.aktivasiSuccess),
+          aktivasiRespondensi: toNonNeg(ex.aktivasiRespondensi),
+          gangguanSuccess: toNonNeg(ex.gangguanSuccess),
+          gangguanRespondensi: toNonNeg(ex.gangguanRespondensi),
+          totalSuccess: toNonNeg(ex.totalSuccess),
+          totalRespondensi: toNonNeg(ex.totalRespondensi),
+        },
+        voip: voipRaw
+          ? {
+              enabled: Boolean(voipRaw.enabled),
+              dailySuccess: toNonNeg(voipRaw.dailySuccess),
+              dailyTotal: toNonNeg(voipRaw.dailyTotal),
+              sinceDateLabel: String(voipRaw.sinceDateLabel ?? '13 November 2024').slice(0, 60),
+              cumulativeSuccess: toNonNeg(voipRaw.cumulativeSuccess),
+              cumulativeTotal: toNonNeg(voipRaw.cumulativeTotal),
+            }
+          : undefined,
+        includeMyIconLinkage: body.includeMyIconLinkage !== false,
+        includeMyIconSatisfaction: body.includeMyIconSatisfaction !== false,
+        includeVoipDaily: Boolean(body.includeVoipDaily),
+        myIconContactedSource: source,
+        dailyRows: dailyRaw.slice(0, 40).map((item) => {
+          const r = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+          return {
+            label: String(r.label ?? '').slice(0, 30),
+            myIconLinkedCount: toNonNeg(r.myIconLinkedCount),
+            contactedCount: toNonNeg(r.contactedCount),
+            myIconSatisfiedCount: toNonNeg(r.myIconSatisfiedCount),
+            myIconUnsatisfiedCount: toNonNeg(r.myIconUnsatisfiedCount),
+            voipSatisfiedCount: toNonNeg(r.voipSatisfiedCount),
+            voipUnsatisfiedCount: toNonNeg(r.voipUnsatisfiedCount),
+          };
+        }),
+        notes: notesRaw
+          .filter((n): n is string => typeof n === 'string')
+          .map((n) => n.trim().slice(0, 300))
+          .filter(Boolean)
+          .slice(0, 15),
+        renderedText: String(body.renderedText ?? '').slice(0, 20000),
+      };
+
+      const xlsxBuf = await buildCxShiftReportWorkbook(payload);
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="laporan-off-duty-cx-${stamp}.xlsx"`,
+      );
+      res.send(xlsxBuf);
     } catch (err) {
       next(err);
     }

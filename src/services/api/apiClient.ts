@@ -20,6 +20,9 @@ import type {
   CxSamplingSummary,
   CxSbuTargetConfig,
   CxServiceType,
+  CxShiftReportData,
+  CxShiftReportScope,
+  CxShiftReportTemplateConfig,
   CxTicketRecord,
   DashboardMonitoringConfig,
   FilterOperator,
@@ -216,13 +219,16 @@ function buildCxTicketQueryString(params: CxTicketQueryParams = {}): string {
   return query.toString();
 }
 
-async function requestBlob(path: string): Promise<Blob> {
+async function requestBlob(path: string, init: RequestInit = {}): Promise<Blob> {
   const token = getStoredAuthToken();
-  const headers = new Headers();
+  const headers = new Headers(init.headers);
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-  const response = await fetch(path, { headers, cache: 'no-store' });
+  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const response = await fetch(path, { ...init, headers, cache: 'no-store' });
   if (!response.ok) {
     let errMsg = `Gagal mengunduh file (HTTP ${response.status}).`;
     try {
@@ -669,6 +675,81 @@ export const apiClient = {
     const query = new URLSearchParams(buildCxTicketQueryString(params));
     query.set('format', format);
     return requestBlob(`/api/cx/results/export?${query.toString()}`);
+  },
+  cxGetShiftReport(params?: {
+    reportDate?: string;
+    trendDays?: number;
+    dateFrom?: string;
+    dateTo?: string;
+    scope?: CxShiftReportScope;
+    agentId?: string;
+    batchId?: string;
+  }) {
+    const query = new URLSearchParams();
+    if (params?.reportDate) query.set('reportDate', params.reportDate);
+    if (params?.trendDays !== undefined) query.set('trendDays', String(params.trendDays));
+    if (params?.dateFrom) query.set('dateFrom', params.dateFrom);
+    if (params?.dateTo) query.set('dateTo', params.dateTo);
+    if (params?.scope) query.set('scope', params.scope);
+    if (params?.agentId) query.set('agentId', params.agentId);
+    if (params?.batchId) query.set('batchId', params.batchId);
+    const qs = query.toString();
+    return requestJson<{ report: CxShiftReportData }>(
+      `/api/cx/shift-report${qs ? `?${qs}` : ''}`,
+    );
+  },
+  cxGetReportTemplate() {
+    return requestJson<{ config: CxShiftReportTemplateConfig }>('/api/cx/report-template');
+  },
+  cxUpdateReportTemplate(config: CxShiftReportTemplateConfig) {
+    return requestJson<{ config: CxShiftReportTemplateConfig }>('/api/cx/report-template', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    });
+  },
+  cxExportShiftReport(payload: {
+    reportDateLabel: string;
+    trendStartLabel: string;
+    trendEndLabel: string;
+    scopeLabel: string;
+    teamLabel: string;
+    officerCount: number;
+    existingSurvey: {
+      aktivasiSuccess: number;
+      aktivasiRespondensi: number;
+      gangguanSuccess: number;
+      gangguanRespondensi: number;
+      totalSuccess: number;
+      totalRespondensi: number;
+    };
+    voip?: {
+      enabled: boolean;
+      dailySuccess: number;
+      dailyTotal: number;
+      sinceDateLabel: string;
+      cumulativeSuccess: number;
+      cumulativeTotal: number;
+    };
+    includeMyIconLinkage: boolean;
+    includeMyIconSatisfaction: boolean;
+    includeVoipDaily: boolean;
+    myIconContactedSource: 'connected_calls' | 'myicon_users';
+    dailyRows: Array<{
+      label: string;
+      myIconLinkedCount: number;
+      contactedCount: number;
+      myIconSatisfiedCount: number;
+      myIconUnsatisfiedCount: number;
+      voipSatisfiedCount: number;
+      voipUnsatisfiedCount: number;
+    }>;
+    notes: string[];
+    renderedText: string;
+  }) {
+    return requestBlob('/api/cx/shift-report/export', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 };
 

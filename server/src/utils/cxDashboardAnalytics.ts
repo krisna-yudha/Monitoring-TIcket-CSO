@@ -17,7 +17,7 @@ import {
 const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-function formatWibDateKey(isoOrDate: string | Date): string | null {
+export function formatWibDateKey(isoOrDate: string | Date): string | null {
   const d = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
   if (Number.isNaN(d.getTime())) return null;
   const wib = new Date(d.getTime() + WIB_OFFSET_MS);
@@ -27,13 +27,13 @@ function formatWibDateKey(isoOrDate: string | Date): string | null {
   return `${y}-${m}-${day}`;
 }
 
-function formatShortIndoDateLabel(dateKey: string): string {
+export function formatShortIndoDateLabel(dateKey: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
   if (!m) return dateKey;
   return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
-function shiftDateKey(dateKey: string, deltaDays: number): string {
+export function shiftDateKey(dateKey: string, deltaDays: number): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
   if (!m) return dateKey;
   const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) + deltaDays * DAY_MS;
@@ -44,7 +44,7 @@ function shiftDateKey(dateKey: string, deltaDays: number): string {
   return `${y}-${mon}-${day}`;
 }
 
-function inferTicketCategory(
+export function inferTicketCategory(
   ticket: Pick<CxTicketRecord, 'serviceType' | 'sourceCategory' | 'cells'>,
 ): CxServiceType {
   if (ticket.serviceType === 'new_activation') return 'new_activation';
@@ -80,7 +80,7 @@ function resolveTicketSbu(
   return fallbackCol8;
 }
 
-function isConnectedCall(
+export function isConnectedCall(
   ticket: Pick<CxTicketRecord, 'callOutcome' | 'formAnswers'>,
 ): boolean {
   return (
@@ -89,7 +89,7 @@ function isConnectedCall(
   );
 }
 
-function isSuccessFinalCall(
+export function isSuccessFinalCall(
   ticket: Pick<CxTicketRecord, 'distributionStatus' | 'callStatus' | 'callOutcome' | 'formAnswers'>,
 ): boolean {
   if (ticket.distributionStatus !== 'assigned') return false;

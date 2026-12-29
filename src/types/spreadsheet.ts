@@ -516,3 +516,56 @@ export interface CxAgentShiftSession {
   note: string | null;
 }
 
+export type CxShiftReportScope = 'team' | 'agent';
+export type CxMyIconContactedMetricSource = 'connected_calls' | 'myicon_users';
+
+export interface CxShiftReportTemplateConfig {
+  teamLabel: string;
+  includeExistingSurvey: boolean;
+  includeVoipSurvey: boolean;
+  includeMyIconLinkage: boolean;
+  includeMyIconSatisfaction: boolean;
+  includeVoipDailySatisfaction: boolean;
+  includeNotes: boolean;
+  trendDays: number;
+  myIconContactedSource: CxMyIconContactedMetricSource;
+  voipSinceDateLabel: string;
+  voipCumulativeSuccess: number;
+  voipCumulativeTotal: number;
+  defaultNotes: string[];
+  updatedAt?: string;
+}
+
+export interface CxShiftReportDailyPoint {
+  dateKey: string;
+  label: string;
+  myIconLinkedCount: number;
+  connectedCallCount: number;
+  myIconUserCount: number;
+  myIconSatisfiedCount: number;
+  myIconUnsatisfiedCount: number;
+}
+
+export interface CxShiftReportData {
+  reportDate: string;
+  reportDateLabel: string;
+  trendStartDate: string;
+  trendEndDate: string;
+  scope: CxShiftReportScope;
+  agentId: string | null;
+  agentName: string | null;
+  batchId: string | null;
+  existingSurvey: {
+    aktivasiSuccess: number;
+    aktivasiRespondensi: number;
+    gangguanSuccess: number;
+    gangguanRespondensi: number;
+    totalSuccess: number;
+    totalRespondensi: number;
+  };
+  officerCount: number;
+  officerNames: string[];
+  dailyPoints: CxShiftReportDailyPoint[];
+  templateConfig: CxShiftReportTemplateConfig;
+}
+

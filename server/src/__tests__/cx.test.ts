@@ -34,6 +34,10 @@ import {
   buildDefaultSbuTargetConfig,
   normalizeSbuTargetConfig,
 } from '../utils/cxSbuTargets.js';
+import {
+  computeCxShiftReportData,
+  normalizeCxReportTemplateConfig,
+} from '../utils/cxShiftReport.js';
 import { SpreadsheetSyncService } from '../services/spreadsheetSyncService.js';
 import type {
   CxAgentActivityEventType,
@@ -46,6 +50,7 @@ import type {
   CxEliminationPreset,
   CxGangguanFormAnswers,
   CxSbuTargetConfig,
+  CxShiftReportScope,
   CxTicketRecord,
   SpreadsheetColumn,
   UserRecord,
@@ -237,6 +242,8 @@ function createCxTestEnv() {
       (t) => !t.isEliminated && t.distributionStatus === 'assigned',
     ).length;
   };
+
+  let reportTemplateConfig = normalizeCxReportTemplateConfig(null);
 
   const cxRepo = {
     async createBatchWithTickets(input: {
@@ -804,6 +811,41 @@ function createCxTestEnv() {
         shiftsTotalItems: shifts.length,
         shiftsTotalPages: 1,
       };
+    },
+    async getReportTemplateConfig() {
+      return reportTemplateConfig;
+    },
+    async updateReportTemplateConfig(rawConfig: unknown) {
+      reportTemplateConfig = {
+        ...normalizeCxReportTemplateConfig(rawConfig),
+        updatedAt: new Date().toISOString(),
+      };
+      return reportTemplateConfig;
+    },
+    async getShiftReportData(filters?: {
+      reportDate?: string;
+      trendDays?: number;
+      dateFrom?: string;
+      dateTo?: string;
+      scope?: CxShiftReportScope;
+      targetAgentId?: string | null;
+      batchId?: string | null;
+    }) {
+      return computeCxShiftReportData({
+        tickets: Array.from(tickets.values()),
+        agents: Array.from(users.values())
+          .map((i) => i.user)
+          .filter((u) => u.role === 'agent'),
+        activityLogs,
+        templateConfig: reportTemplateConfig,
+        reportDate: filters?.reportDate,
+        trendDays: filters?.trendDays,
+        dateFrom: filters?.dateFrom,
+        dateTo: filters?.dateTo,
+        scope: filters?.scope,
+        targetAgentId: filters?.targetAgentId,
+        batchId: filters?.batchId,
+      });
     },
   } as unknown as CxRepository;
 
@@ -2458,5 +2500,211 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     expect(batchAfter?.totalRows).toBe(0);
     expect(batchAfter?.eligibleCount).toBe(0);
     expect(batchAfter?.distributedCount).toBe(0);
+  });
+
+  it('generates flexible Off-Duty shift report even after agent ends shift, persists TL template defaults, and exports Excel workbook', async () => {
+    const { app } = createCxTestEnv();
+
+    const tlLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'tl_cx', password: 'tl123' });
+    const ag1Login = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'agent1', password: 'agent123' });
+    const ag2Login = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'agent2', password: 'agent123' });
+
+    const tlToken = tlLogin.body.token as string;
+    const ag1Token = ag1Login.body.token as string;
+    const ag2Token = ag2Login.body.token as string;
+
+    // Both Agent 1 and Agent 2 go On-Duty today
+    await request(app)
+      .patch('/api/cx/duty')
+      .set('Authorization', `Bearer ${ag1Token}`)
+      .send({ isOnDuty: true });
+    await request(app)
+      .patch('/api/cx/duty')
+      .set('Authorization', `Bearer ${ag2Token}`)
+      .send({ isOnDuty: true });
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Tiket');
+    ws.addRow(['No Tiket', 'Nama Customer', 'No HP', 'Kategori', 'Status']);
+    ws.addRow(['A-RPT-1', 'Akt Satu', '08111', 'New Activation', 'CLOSE WON']);
+    ws.addRow(['G-RPT-1', 'Ggn Satu', '08222', 'Gangguan', 'Open']);
+    ws.addRow(['G-RPT-2', 'Ggn Dua', '08333', 'Gangguan', 'Open']);
+    const buf = Buffer.from(await wb.xlsx.writeBuffer());
+
+    const batchRes = await request(app)
+      .post('/api/cx/batches')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .field('batchName', 'Shift Report Batch')
+      .attach('file', buf, 'shift_report.xlsx');
+    expect(batchRes.status).toBe(201);
+    const batchId = batchRes.body.batch.id as string;
+
+    await request(app)
+      .post(`/api/cx/batches/${batchId}/distribute`)
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({
+        mode: 'per_agent_quota',
+        agentIds: ['usr_agent_1', 'usr_agent_2'],
+        perAgentQuotas: { usr_agent_1: 2, usr_agent_2: 1 },
+      });
+
+    const ag1Bucket = await request(app)
+      .get('/api/cx/tickets?scope=bucket&assignedTo=me')
+      .set('Authorization', `Bearer ${ag1Token}`);
+    const ag2Bucket = await request(app)
+      .get('/api/cx/tickets?scope=bucket&assignedTo=me')
+      .set('Authorization', `Bearer ${ag2Token}`);
+
+    const ag1Items = ag1Bucket.body.items as CxTicketRecord[];
+    const ag2Items = ag2Bucket.body.items as CxTicketRecord[];
+
+    const submitComplete = (token: string, ticket: CxTicketRecord, extra?: Partial<CxGangguanFormAnswers>) => {
+      const isAkt = (ticket.ticketNo ?? '').startsWith('A-');
+      return request(app)
+        .patch(`/api/cx/tickets/${ticket.id}/form`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          serviceType: isAkt ? 'new_activation' : 'keluhan',
+          callOutcome: 'tersambung',
+          conformityStatus: 'sesuai',
+          callStatus: 'completed',
+          formAnswers: {
+            formVersion: isAkt ? 'aktivasi_v1' : 'gangguan_v1',
+            berhasilTerhubung: 'Ya',
+            csatScore: 4,
+            npsScore: 10,
+            statusKelengkapan: 'Lengkap',
+            ...extra,
+          },
+        });
+    };
+
+    for (const item of ag1Items) {
+      await submitComplete(ag1Token, item, {
+        statusHubungkanAkun: 'Berhasil',
+        puasMyIcon: 'Ya',
+      });
+    }
+    for (const item of ag2Items) {
+      await submitComplete(ag2Token, item, {
+        puasMyIcon: 'Tidak',
+      });
+    }
+
+    // Agent 1 goes Off-Duty (End Shift)
+    const offRes = await request(app)
+      .patch('/api/cx/duty')
+      .set('Authorization', `Bearer ${ag1Token}`)
+      .send({ isOnDuty: false });
+    expect(offRes.status).toBe(200);
+    expect(offRes.body.user.isOnDuty).toBe(false);
+
+    // Off-Duty Agent 1 can still access Team & Personal shift report + defaults
+    const teamReportRes = await request(app)
+      .get('/api/cx/shift-report?scope=team&trendDays=7')
+      .set('Authorization', `Bearer ${ag1Token}`);
+    expect(teamReportRes.status).toBe(200);
+    const teamReport = teamReportRes.body.report;
+    expect(teamReport.existingSurvey.aktivasiSuccess).toBe(1);
+    expect(teamReport.existingSurvey.aktivasiRespondensi).toBe(1);
+    expect(teamReport.existingSurvey.gangguanSuccess).toBe(2);
+    expect(teamReport.existingSurvey.gangguanRespondensi).toBe(2);
+    expect(teamReport.existingSurvey.totalSuccess).toBe(3);
+    expect(teamReport.existingSurvey.totalRespondensi).toBe(3);
+    expect(teamReport.officerCount).toBe(2);
+    expect(teamReport.dailyPoints).toHaveLength(7);
+    const todayPoint = teamReport.dailyPoints[6];
+    expect(todayPoint.myIconLinkedCount).toBe(2);
+    expect(todayPoint.connectedCallCount).toBe(3);
+    expect(todayPoint.myIconSatisfiedCount).toBe(2);
+    expect(todayPoint.myIconUnsatisfiedCount).toBe(1);
+
+    const agentReportRes = await request(app)
+      .get('/api/cx/shift-report?scope=agent&agentId=usr_agent_2')
+      .set('Authorization', `Bearer ${ag1Token}`);
+    expect(agentReportRes.status).toBe(200);
+    // Agent cannot spy on Agent 2 -> forced to own user ID
+    expect(agentReportRes.body.report.agentId).toBe('usr_agent_1');
+    expect(agentReportRes.body.report.existingSurvey.totalSuccess).toBe(2);
+
+    // Only Team Leader CX / Admin can update global default template settings
+    const forbidUpdate = await request(app)
+      .put('/api/cx/report-template')
+      .set('Authorization', `Bearer ${ag1Token}`)
+      .send({ teamLabel: 'Illegal' });
+    expect(forbidUpdate.status).toBe(403);
+
+    const tlUpdate = await request(app)
+      .put('/api/cx/report-template')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({
+        teamLabel: 'Tim CX Nusantara',
+        voipSinceDateLabel: '13 November 2024',
+        voipCumulativeSuccess: 7843,
+        voipCumulativeTotal: 46167,
+        trendDays: 5,
+        defaultNotes: ['Pencapaian tidak maksimal karena adanya perbantuan inbound'],
+      });
+    expect(tlUpdate.status).toBe(200);
+    expect(tlUpdate.body.config.teamLabel).toBe('Tim CX Nusantara');
+    expect(tlUpdate.body.config.voipCumulativeSuccess).toBe(7843);
+
+    // Export .xlsx workbook with formula-neutralized custom note
+    const exportRes = await request(app)
+      .post('/api/cx/shift-report/export')
+      .set('Authorization', `Bearer ${ag1Token}`)
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      })
+      .send({
+        reportDateLabel: teamReport.reportDateLabel,
+        trendStartLabel: teamReport.dailyPoints[0].label,
+        trendEndLabel: teamReport.dailyPoints[6].label,
+        scopeLabel: 'Tim CX (Gabungan)',
+        teamLabel: 'Tim CX Nusantara',
+        officerCount: 2,
+        existingSurvey: teamReport.existingSurvey,
+        voip: {
+          enabled: true,
+          dailySuccess: 0,
+          dailyTotal: 0,
+          sinceDateLabel: '13 November 2024',
+          cumulativeSuccess: 7843,
+          cumulativeTotal: 46167,
+        },
+        includeMyIconLinkage: true,
+        includeMyIconSatisfaction: true,
+        includeVoipDaily: false,
+        myIconContactedSource: 'connected_calls',
+        dailyRows: teamReport.dailyPoints.map((pt: { label: string; myIconLinkedCount: number; connectedCallCount: number; myIconSatisfiedCount: number; myIconUnsatisfiedCount: number }) => ({
+          label: pt.label,
+          myIconLinkedCount: pt.myIconLinkedCount,
+          contactedCount: pt.connectedCallCount,
+          myIconSatisfiedCount: pt.myIconSatisfiedCount,
+          myIconUnsatisfiedCount: pt.myIconUnsatisfiedCount,
+          voipSatisfiedCount: 0,
+          voipUnsatisfiedCount: 0,
+        })),
+        notes: ['=INBOUND_NOTE'],
+        renderedText: 'Ringkasan Off-Duty',
+      });
+    expect(exportRes.status).toBe(200);
+    const outWb = new ExcelJS.Workbook();
+    await outWb.xlsx.load(exportRes.body as unknown as ArrayBuffer);
+    expect(outWb.worksheets.map((s) => s.name)).toEqual(['Laporan Off-Duty', 'Rekap Harian']);
+    const sheetText = outWb.getWorksheet('Laporan Off-Duty')!.getSheetValues()
+      .flat()
+      .join(' | ');
+    expect(sheetText).toContain("'=INBOUND_NOTE");
+    expect(sheetText).toContain('Tim CX Nusantara');
   });
 });

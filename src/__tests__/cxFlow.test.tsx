@@ -3296,4 +3296,233 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       await screen.findByText(/2 tiket duplikat\/sudah dikerjakan otomatis tereliminasi/i),
     ).toBeInTheDocument();
   });
+
+  it('auto-opens flexible Off-Duty report modal on End Shift with editable template, presets, and Excel export', async () => {
+    const readyAgent: AuthUser = {
+      ...agentUser,
+      isOnDuty: true,
+    };
+
+    const mockReport = {
+      reportDate: '2026-12-27',
+      reportDateLabel: '27 Desember 2026',
+      trendStartDate: '2026-12-21',
+      trendEndDate: '2026-12-27',
+      scope: 'team' as const,
+      agentId: null,
+      agentName: null,
+      batchId: null,
+      existingSurvey: {
+        aktivasiSuccess: 20,
+        aktivasiRespondensi: 61,
+        gangguanSuccess: 16,
+        gangguanRespondensi: 118,
+        totalSuccess: 36,
+        totalRespondensi: 179,
+      },
+      officerCount: 2,
+      officerNames: ['Rina CX', 'Budi CX'],
+      dailyPoints: [
+        { dateKey: '2026-12-21', label: '21/12/2026', myIconLinkedCount: 0, connectedCallCount: 157, myIconUserCount: 30, myIconSatisfiedCount: 16, myIconUnsatisfiedCount: 0 },
+        { dateKey: '2026-12-27', label: '27/12/2026', myIconLinkedCount: 1, connectedCallCount: 147, myIconUserCount: 32, myIconSatisfiedCount: 23, myIconUnsatisfiedCount: 0 },
+      ],
+      templateConfig: {
+        teamLabel: 'Tim Customer Experience CC ICONNET',
+        includeExistingSurvey: true,
+        includeVoipSurvey: true,
+        includeMyIconLinkage: true,
+        includeMyIconSatisfaction: true,
+        includeVoipDailySatisfaction: true,
+        includeNotes: true,
+        trendDays: 7,
+        myIconContactedSource: 'connected_calls' as const,
+        voipSinceDateLabel: '13 November 2024',
+        voipCumulativeSuccess: 0,
+        voipCumulativeTotal: 0,
+        defaultNotes: [],
+      },
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [sampleBatch] });
+    vi.spyOn(apiClient, 'cxGetAgents').mockResolvedValue({ agents: [] });
+    vi.spyOn(apiClient, 'cxGetDashboard').mockResolvedValue({
+      summary: {
+        totalUploaded: 200,
+        totalEligible: 179,
+        totalEliminated: 21,
+        totalUnassigned: 0,
+        totalDistributed: 179,
+        pendingCount: 0,
+        callbackCount: 10,
+        completedCount: 169,
+        disconnectedCount: 0,
+        sesuaiCount: 150,
+        tidakSesuaiCount: 19,
+        keluhanStats: { total: 118, completed: 108, sesuai: 95, tidakSesuai: 13 },
+        newActivationStats: { total: 61, completed: 61, sesuai: 55, tidakSesuai: 6 },
+        agents: [],
+      },
+    });
+    const toggleDutySpy = vi
+      .spyOn(apiClient, 'cxToggleDuty')
+      .mockResolvedValue({ user: { ...readyAgent, isOnDuty: false } });
+    const reportSpy = vi
+      .spyOn(apiClient, 'cxGetShiftReport')
+      .mockResolvedValue({ report: mockReport });
+    const exportSpy = vi
+      .spyOn(apiClient, 'cxExportShiftReport')
+      .mockResolvedValue(new Blob(['xlsx-data'], { type: 'application/octet-stream' }));
+
+    renderAgentAt('/', readyAgent);
+
+    // Click Ready Akun button in header -> transitions Off-Duty & auto-opens Laporan Off-Duty modal
+    const dutyBtn = await screen.findByRole('button', { name: /^Ready Akun$/i });
+    fireEvent.click(dutyBtn);
+
+    await waitFor(() => {
+      expect(toggleDutySpy).toHaveBeenCalledWith(false);
+    });
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/Template Export Laporan Off-Duty CX/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/End Shift • Siap Laporan/i)).toBeInTheDocument();
+
+    const previewBox = (await within(dialog).findByLabelText(
+      /Pratinjau teks laporan Off-Duty/i,
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(reportSpy).toHaveBeenCalled();
+      expect(previewBox.value).toContain('Success Call Aktivasi 20 dari 61 respondensi.');
+      expect(previewBox.value).toContain('Success Call Gangguan 16 dari 118 Respondensi.');
+      expect(previewBox.value).toContain('27 Desember 2026. Tim CX terdapat 2 Customer Service Officer.');
+    });
+
+    // Click quick preset note & hide VoIP summary section flexibly
+    fireEvent.click(
+      within(dialog).getByRole('button', {
+        name: /\+ Pencapaian tidak maksimal karena adanya perbantuan inbound/i,
+      }),
+    );
+    fireEvent.click(within(dialog).getByLabelText(/Ringkasan Survei VoIP/i));
+
+    expect(previewBox.value).toContain('Note : Pencapaian tidak maksimal karena adanya perbantuan inbound');
+    expect(previewBox.value).not.toContain('Total Success Call VoIP sejak');
+
+    // Manual edit + Reset to generated text
+    fireEvent.change(previewBox, { target: { value: 'Teks custom manual' } });
+    expect(previewBox.value).toBe('Teks custom manual');
+    fireEvent.click(within(dialog).getByRole('button', { name: /Reset ke Data Otomatis/i }));
+    expect(previewBox.value).toContain('Success Call Aktivasi 20 dari 61 respondensi.');
+
+    // Export Excel uses updated notes and section settings
+    fireEvent.click(within(dialog).getByRole('button', { name: /Export \.xlsx/i }));
+    await waitFor(() => {
+      expect(exportSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          officerCount: 2,
+          notes: ['Pencapaian tidak maksimal karena adanya perbantuan inbound'],
+          voip: expect.objectContaining({ enabled: false }),
+        }),
+      );
+    });
+  });
+
+  it('allows Team Leader CX to save default Off-Duty report template configuration from Dashboard', async () => {
+    const tlUser: AuthUser = {
+      id: 'usr_tl_rpt',
+      name: 'Andi TL CX',
+      username: 'tl_cx',
+      role: 'team_leader',
+      subRole: 'Team Leader Customer Experience',
+      isActive: true,
+      isOnDuty: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [sampleBatch] });
+    vi.spyOn(apiClient, 'cxGetAgents').mockResolvedValue({ agents: [] });
+    vi.spyOn(apiClient, 'cxGetDashboard').mockResolvedValue({
+      summary: {
+        totalUploaded: 0,
+        totalEligible: 0,
+        totalEliminated: 0,
+        totalUnassigned: 0,
+        totalDistributed: 0,
+        pendingCount: 0,
+        callbackCount: 0,
+        completedCount: 0,
+        disconnectedCount: 0,
+        sesuaiCount: 0,
+        tidakSesuaiCount: 0,
+        keluhanStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
+        newActivationStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
+        agents: [],
+      },
+    });
+    vi.spyOn(apiClient, 'cxGetShiftReport').mockResolvedValue({
+      report: {
+        reportDate: '2026-12-27',
+        reportDateLabel: '27 Desember 2026',
+        trendStartDate: '2026-12-21',
+        trendEndDate: '2026-12-27',
+        scope: 'team',
+        agentId: null,
+        agentName: null,
+        batchId: null,
+        existingSurvey: {
+          aktivasiSuccess: 0,
+          aktivasiRespondensi: 0,
+          gangguanSuccess: 0,
+          gangguanRespondensi: 0,
+          totalSuccess: 0,
+          totalRespondensi: 0,
+        },
+        officerCount: 0,
+        officerNames: [],
+        dailyPoints: [{ dateKey: '2026-12-27', label: '27/12/2026', myIconLinkedCount: 0, connectedCallCount: 0, myIconUserCount: 0, myIconSatisfiedCount: 0, myIconUnsatisfiedCount: 0 }],
+        templateConfig: {
+          teamLabel: 'Tim Customer Experience CC ICONNET',
+          includeExistingSurvey: true,
+          includeVoipSurvey: true,
+          includeMyIconLinkage: true,
+          includeMyIconSatisfaction: true,
+          includeVoipDailySatisfaction: true,
+          includeNotes: true,
+          trendDays: 7,
+          myIconContactedSource: 'connected_calls',
+          voipSinceDateLabel: '13 November 2024',
+          voipCumulativeSuccess: 0,
+          voipCumulativeTotal: 0,
+          defaultNotes: [],
+        },
+      },
+    });
+    const saveTemplateSpy = vi
+      .spyOn(apiClient, 'cxUpdateReportTemplate')
+      .mockImplementation(async (cfg) => ({ config: { ...cfg, updatedAt: now } }));
+
+    renderAgentAt('/', tlUser);
+
+    const openBtn = await screen.findByRole('button', { name: /Laporan Off-Duty/i });
+    fireEvent.click(openBtn);
+
+    const dialog = await screen.findByRole('dialog');
+    const teamInput = (await within(dialog).findByLabelText(/Nama Tim/i)) as HTMLInputElement;
+    fireEvent.change(teamInput, { target: { value: 'Tim CX CC SMG' } });
+
+    fireEvent.click(
+      within(dialog).getByRole('button', {
+        name: /Simpan Pengaturan Sebagai Default Tim/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(saveTemplateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          teamLabel: 'Tim CX CC SMG',
+        }),
+      );
+    });
+  });
 });

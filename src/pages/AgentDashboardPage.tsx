@@ -11,6 +11,7 @@ import {
   ArrowLeft,
   ClipboardList,
   Clock,
+  FileText,
   Headphones,
   Inbox,
   LayoutDashboard,
@@ -25,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { CxAgentActivityLogsPanel } from '../components/cx/CxAgentActivityLogsPanel';
+import { CxOffDutyReportModal } from '../components/cx/CxOffDutyReportModal';
 import { CxOverviewPanel } from '../components/cx/CxOverviewPanel';
 import { useOptionalAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -157,6 +159,10 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [togglingDuty, setTogglingDuty] = useState(false);
+  const [reportModal, setReportModal] = useState<{
+    open: boolean;
+    triggeredByOffDuty: boolean;
+  }>({ open: false, triggeredByOffDuty: false });
 
   const toRoute = (subPath: string) => {
     if (!subPath) return basePath || '/';
@@ -198,9 +204,12 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
         title: res.user.isOnDuty ? 'Status akun Anda Ready' : 'Status akun Anda Belum Ready',
         description: res.user.isOnDuty
           ? 'Akun Anda aktif menerima distribusi tiket baru.'
-          : 'Akun Anda dikecualikan sementara dari distribusi otomatis.',
+          : 'Shift selesai. Template Laporan Off-Duty siap disalin atau diunduh.',
         tone: res.user.isOnDuty ? 'success' : 'info',
       });
+      if (!res.user.isOnDuty) {
+        setReportModal({ open: true, triggeredByOffDuty: true });
+      }
     } catch (err) {
       const msg = err instanceof ApiClientError ? err.message : 'Gagal mengubah status Duty.';
       showToast({ title: 'Gagal', description: msg, tone: 'error' });
@@ -421,23 +430,37 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
 
             <div className="flex shrink-0 items-center gap-2">
               {user?.role === 'agent' ? (
-                <button
-                  type="button"
-                  onClick={() => void handleToggleDuty()}
-                  disabled={togglingDuty}
-                  aria-pressed={Boolean(user.isOnDuty)}
-                  className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
-                    user.isOnDuty
-                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                      : 'border-border bg-slate-50 text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <Power
-                    className={`h-3.5 w-3.5 ${user.isOnDuty ? 'text-success' : 'text-slate-400'}`}
-                    aria-hidden="true"
-                  />
-                  <span>{user.isOnDuty ? 'Ready Akun' : 'Belum Ready'}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReportModal({ open: true, triggeredByOffDuty: false })
+                    }
+                    aria-label="Laporan Off-Duty Shift"
+                    title="Template Laporan Off-Duty"
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-white px-2.5 py-1.5 text-xs font-semibold text-text-primary transition-colors hover:bg-slate-50"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                    <span className="hidden sm:inline">Laporan Shift</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleDuty()}
+                    disabled={togglingDuty}
+                    aria-pressed={Boolean(user.isOnDuty)}
+                    className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
+                      user.isOnDuty
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                        : 'border-border bg-slate-50 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Power
+                      className={`h-3.5 w-3.5 ${user.isOnDuty ? 'text-success' : 'text-slate-400'}`}
+                      aria-hidden="true"
+                    />
+                    <span>{user.isOnDuty ? 'Ready Akun' : 'Belum Ready'}</span>
+                  </button>
+                </>
               ) : null}
 
               {user?.role === 'admin' ? (
@@ -504,15 +527,27 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
                           </p>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleDuty()}
-                        disabled={togglingDuty}
-                        className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
-                      >
-                        <Power className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{togglingDuty ? 'Mengaktifkan…' : 'Aktifkan Ready Akun'}</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReportModal({ open: true, triggeredByOffDuty: false })
+                          }
+                          className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100/60"
+                        >
+                          <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Buat Laporan Off-Duty</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleDuty()}
+                          disabled={togglingDuty}
+                          className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
+                        >
+                          <Power className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{togglingDuty ? 'Mengaktifkan…' : 'Aktifkan Ready Akun'}</span>
+                        </button>
+                      </div>
                     </div>
                   ) : null}
                   <CxOverviewPanel allowToggleAgentDuty={canSuperviseCx} />
@@ -603,6 +638,12 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
           );
         })}
       </nav>
+
+      <CxOffDutyReportModal
+        open={reportModal.open}
+        triggeredByOffDuty={reportModal.triggeredByOffDuty}
+        onClose={() => setReportModal({ open: false, triggeredByOffDuty: false })}
+      />
     </div>
   );
 }

@@ -3,6 +3,7 @@ import {
   BarChart3,
   CheckCircle2,
   FileSpreadsheet,
+  FileText,
   FilterX,
   PhoneCall,
   RefreshCw,
@@ -22,6 +23,7 @@ import {
   CxPipelineDonutChart,
   CxServiceComparisonChart,
 } from './CxCharts';
+import { CxOffDutyReportModal } from './CxOffDutyReportModal';
 import { CxSbuDashboardSection } from './CxSbuDashboardSection';
 
 interface CxOverviewPanelProps {
@@ -43,6 +45,7 @@ export function CxOverviewPanel({
   const [summary, setSummary] = useState<CxDashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [agentView, setAgentView] = useState<'both' | 'chart' | 'table'>('both');
+  const [reportModalOpen, setReportModalOpen] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -166,15 +169,25 @@ export function CxOverviewPanel({
             ) : null}
           </div>
 
-          <button
-            type="button"
-            onClick={() => void loadData()}
-            disabled={loading}
-            className="inline-flex min-h-8.5 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>Refresh</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setReportModalOpen(true)}
+              className="inline-flex min-h-8.5 items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 px-3 text-xs font-semibold text-primary hover:bg-primary/10"
+            >
+              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Laporan Off-Duty</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadData()}
+              disabled={loading}
+              className="inline-flex min-h-8.5 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>Refresh</span>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -423,6 +436,13 @@ export function CxOverviewPanel({
           </>
         )}
       </section>
+
+      <CxOffDutyReportModal
+        open={reportModalOpen}
+        onClose={() => setReportModalOpen(false)}
+        initialBatchId={selectedBatchId}
+        initialReportDate={dateTo || undefined}
+      />
     </div>
   );
 }

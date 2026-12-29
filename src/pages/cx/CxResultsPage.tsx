@@ -7,12 +7,14 @@ import {
   Download,
   Eye,
   FileSpreadsheet,
+  FileText,
   FilterX,
   Pencil,
   RefreshCw,
   Search,
 } from 'lucide-react';
 import { CxCallFormModal } from '../../components/cx/CxCallFormModal';
+import { CxOffDutyReportModal } from '../../components/cx/CxOffDutyReportModal';
 import { CxReassignModal } from '../../components/cx/CxReassignModal';
 import { CxTicketDetailModal } from '../../components/cx/CxTicketDetailModal';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -67,6 +69,7 @@ export function CxResultsPage() {
   const [selectedTicket, setSelectedTicket] = useState<CxTicketRecord | null>(null);
   const [detailTicket, setDetailTicket] = useState<CxTicketRecord | null>(null);
   const [reassignTarget, setReassignTarget] = useState<CxTicketRecord | null>(null);
+  const [reportModalOpen, setReportModalOpen] = useState(false);
 
   const loadMeta = useCallback(async () => {
     try {
@@ -331,6 +334,14 @@ export function CxResultsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setReportModalOpen(true)}
+              className="inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 px-3 text-xs font-semibold text-primary hover:bg-primary/10"
+            >
+              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Template Off-Duty</span>
+            </button>
             <button
               type="button"
               onClick={() => void handleExport('xlsx')}
@@ -629,6 +640,13 @@ export function CxResultsPage() {
           void loadMeta();
           void loadResults();
         }}
+      />
+
+      <CxOffDutyReportModal
+        open={reportModalOpen}
+        onClose={() => setReportModalOpen(false)}
+        initialBatchId={batchId}
+        initialReportDate={dateTo || undefined}
       />
     </div>
   );
