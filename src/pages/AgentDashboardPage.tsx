@@ -22,6 +22,7 @@ import {
   PanelLeftOpen,
   Power,
   Send,
+  Smartphone,
   Upload,
   X,
 } from 'lucide-react';
@@ -33,6 +34,8 @@ import { useToast } from '../context/ToastContext';
 import { apiClient, ApiClientError } from '../services/api/apiClient';
 import { CxBucketPage } from './cx/CxBucketPage';
 import { CxDistributionPage } from './cx/CxDistributionPage';
+import { CxMyIconVoipCallPage } from './cx/CxMyIconVoipCallPage';
+import { CxMyIconVoipResultsPage } from './cx/CxMyIconVoipResultsPage';
 import { CxResultsPage } from './cx/CxResultsPage';
 import { CxUploadEliminationPage } from './cx/CxUploadEliminationPage';
 
@@ -84,6 +87,22 @@ const CX_NAV_RESULTS: CxNavItem = {
   description: 'Rekap hasil kerja tim & ekspor laporan',
 };
 
+const CX_NAV_MYICON_VOIP_CALL: CxNavItem = {
+  subPath: '/rating-myicon',
+  label: 'Call Ratting Myicon+ dan Voip',
+  mobileLabel: 'Rating',
+  icon: Smartphone,
+  description: 'Isi survei kepuasan MyICON+ dan kualitas suara VoIP',
+};
+
+const CX_NAV_MYICON_VOIP_RESULTS: CxNavItem = {
+  subPath: '/rating-myicon-results',
+  label: 'Rating MyICON+ & VoIP',
+  mobileLabel: 'Rating',
+  icon: Smartphone,
+  description: 'Pantau, filter & ekspor jawaban survei MyICON+ dan VoIP',
+};
+
 const CX_NAV_LOGS: CxNavItem = {
   subPath: '/logs',
   label: 'Monitoring Shift',
@@ -96,6 +115,7 @@ const AGENT_NAV_ITEMS: CxNavItem[] = [
   CX_NAV_DASHBOARD,
   CX_NAV_BUCKET,
   CX_NAV_RESULTS,
+  CX_NAV_MYICON_VOIP_CALL,
 ];
 
 const TEAM_LEADER_NAV_ITEMS: CxNavItem[] = [
@@ -103,6 +123,7 @@ const TEAM_LEADER_NAV_ITEMS: CxNavItem[] = [
   CX_NAV_UPLOAD,
   CX_NAV_DISTRIBUTION,
   { ...CX_NAV_RESULTS, description: 'Pantau & tarik ekspor hasil survei tim CX' },
+  CX_NAV_MYICON_VOIP_RESULTS,
   CX_NAV_LOGS,
 ];
 
@@ -112,7 +133,15 @@ const ADMIN_CX_NAV_ITEMS: CxNavItem[] = [
   CX_NAV_DISTRIBUTION,
   CX_NAV_BUCKET,
   CX_NAV_RESULTS,
+  CX_NAV_MYICON_VOIP_RESULTS,
 ];
+
+const MOBILE_NAV_GRID_CLASS: Record<number, string> = {
+  3: 'grid-cols-3',
+  4: 'grid-cols-4',
+  5: 'grid-cols-5',
+  6: 'grid-cols-6',
+};
 
 function CxReadyGate({
   onActivate,
@@ -597,6 +626,28 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
               }
             />
             <Route
+              path="rating-myicon"
+              element={
+                isTeamLeader ? (
+                  <Navigate to={basePath || '/'} replace />
+                ) : isAgentNotReady ? (
+                  <CxReadyGate onActivate={() => void handleToggleDuty()} loading={togglingDuty} />
+                ) : (
+                  <CxMyIconVoipCallPage />
+                )
+              }
+            />
+            <Route
+              path="rating-myicon-results"
+              element={
+                canSuperviseCx ? (
+                  <CxMyIconVoipResultsPage />
+                ) : (
+                  <Navigate to={toRoute('/rating-myicon')} replace />
+                )
+              }
+            />
+            <Route
               path="logs"
               element={
                 canSuperviseCx ? (
@@ -615,7 +666,7 @@ export function AgentDashboardPage({ basePath = '' }: { basePath?: string }) {
       <nav
         aria-label="Navigasi mobile CX"
         className={`fixed right-0 bottom-0 left-0 z-40 grid border-t border-border bg-white/95 backdrop-blur-xs md:hidden ${
-          navItems.length === 3 ? 'grid-cols-3' : 'grid-cols-5'
+          MOBILE_NAV_GRID_CLASS[navItems.length] ?? 'grid-cols-4'
         }`}
       >
         {navItems.map((item) => {

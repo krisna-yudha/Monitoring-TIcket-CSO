@@ -15,6 +15,8 @@ import {
   buildCxResultsWorkbook,
   buildCxShiftReportWorkbook,
   buildDefaultFrdEliminationConfig,
+  buildMyIconVoipSurveyCsv,
+  buildMyIconVoipSurveyWorkbook,
   combineParsedExcelWorksheets,
   parseXlsxBuffer,
   type CxShiftReportExportPayload,
@@ -28,6 +30,8 @@ import type {
   CxEliminationConfig,
   CxGangguanFormAnswers,
   CxMyIconContactedMetricSource,
+  CxMyIconVoipFormAnswers,
+  CxMyIconVoipSatisfactionStatus,
   CxReassignMode,
   CxSamplingConfig,
   CxServiceType,
@@ -51,6 +55,30 @@ function normalizeFormAnswers(raw: unknown): CxGangguanFormAnswers | null | unde
     }
   }
   return Object.keys(cleaned).length > 0 ? (cleaned as CxGangguanFormAnswers) : null;
+}
+
+function normalizeMyIconVoipFormAnswers(raw: unknown): CxMyIconVoipFormAnswers {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const src = raw as Record<string, unknown>;
+  const cleaned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (k === 'tindakLanjutAdvanceSolver' && Array.isArray(v)) {
+      cleaned[k] = v.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+    } else if (typeof v === 'string') {
+      const trimmed = v.trim();
+      if (trimmed) cleaned[k] = trimmed;
+    }
+  }
+  return cleaned as CxMyIconVoipFormAnswers;
+}
+
+function parseMyIconSatisfactionFilter(
+  raw: unknown,
+): CxMyIconVoipSatisfactionStatus | 'none' | undefined {
+  if (raw === 'puas' || raw === 'tidak_puas' || raw === 'none') {
+    return raw;
+  }
+  return undefined;
 }
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
@@ -1087,6 +1115,291 @@ const requireCxSupervisor = requireRole('team_leader', 'admin');
         pageSize: Number.isFinite(pageSize) ? pageSize : 25,
       });
       res.json(logs);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Call Ratting MyICON+ dan VoIP (Standalone Menu) ---
+  router.get('/myicon-voip-surveys', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        return;
+      }
+      const agentUserId =
+        req.user.role === 'agent' || req.query.assignedTo === 'me'
+          ? req.user.sub
+          : typeof req.query.agentUserId === 'string' && req.query.agentUserId.trim()
+            ? req.query.agentUserId.trim()
+            : undefined;
+      const callStatus =
+        req.query.callStatus === 'pending' ||
+        req.query.callStatus === 'callback' ||
+        req.query.callStatus === 'completed' ||
+        req.query.callStatus === 'disconnected'
+          ? (req.query.callStatus as CxCallStatus)
+          : undefined;
+      const myIconSatisfaction = parseMyIconSatisfactionFilter(req.query.myIconSatisfaction);
+      const voipSatisfaction = parseMyIconSatisfactionFilter(req.query.voipSatisfaction);
+      const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() || undefined : undefined;
+      const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo.trim() || undefined : undefined;
+      const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const page = req.query.page ? Number(req.query.page) : 1;
+      const pageSize = req.query.pageSize ? Number(req.query.pageSize) : 20;
+
+      const result = await cxRepo.listMyIconVoipSurveys({
+        agentUserId,
+        callStatus,
+        myIconSatisfaction,
+        voipSatisfaction,
+        dateFrom,
+        dateTo,
+        q,
+        page,
+        pageSize,
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/myicon-voip-surveys/export', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        return;
+      }
+      const format = req.query.format === 'csv' ? 'csv' : 'xlsx';
+      const agentUserId =
+        req.user.role === 'agent' || req.query.assignedTo === 'me'
+          ? req.user.sub
+          : typeof req.query.agentUserId === 'string' && req.query.agentUserId.trim()
+            ? req.query.agentUserId.trim()
+            : undefined;
+      const callStatus =
+        req.query.callStatus === 'pending' ||
+        req.query.callStatus === 'callback' ||
+        req.query.callStatus === 'completed' ||
+        req.query.callStatus === 'disconnected'
+          ? (req.query.callStatus as CxCallStatus)
+          : undefined;
+      const myIconSatisfaction = parseMyIconSatisfactionFilter(req.query.myIconSatisfaction);
+      const voipSatisfaction = parseMyIconSatisfactionFilter(req.query.voipSatisfaction);
+      const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() || undefined : undefined;
+      const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo.trim() || undefined : undefined;
+      const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+
+      const surveys = await cxRepo.exportMyIconVoipSurveys({
+        agentUserId,
+        callStatus,
+        myIconSatisfaction,
+        voipSatisfaction,
+        dateFrom,
+        dateTo,
+        q,
+      });
+      const stamp = new Date().toISOString().slice(0, 10);
+      if (format === 'csv') {
+        const csv = buildMyIconVoipSurveyCsv(surveys);
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="rating-myicon-voip-${stamp}.csv"`,
+        );
+        res.send(csv);
+        return;
+      }
+
+      const xlsxBuf = await buildMyIconVoipSurveyWorkbook(surveys);
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="rating-myicon-voip-${stamp}.xlsx"`,
+      );
+      res.send(xlsxBuf);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/myicon-voip-surveys', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        return;
+      }
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const customerName = String(body.customerName ?? '').trim();
+      const customerPhone = String(body.customerPhone ?? '').trim();
+      const idPelanggan = String(body.idPelanggan ?? '').trim();
+      const idPermohonan = String(body.idPermohonan ?? '').trim();
+      const sbu = String(body.sbu ?? '').trim();
+      const callOutcome = body.callOutcome as CxCallOutcome | undefined;
+
+      if (!customerName || !customerPhone || !idPelanggan || !idPermohonan || !sbu) {
+        res.status(400).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message:
+              'Data Responden (Nama Pelanggan, No telepon, ID Pelanggan, ID Permohonan, dan SBU) wajib diisi.',
+          },
+        });
+        return;
+      }
+      if (
+        callOutcome !== 'tersambung' &&
+        callOutcome !== 'tidak_diangkat' &&
+        callOutcome !== 'sibuk' &&
+        callOutcome !== 'nomor_salah' &&
+        callOutcome !== 'minta_callback'
+      ) {
+        res.status(400).json({
+          error: { code: 'VALIDATION_ERROR', message: 'Status panggilan tidak valid.' },
+        });
+        return;
+      }
+      const callStatus =
+        body.callStatus === 'pending' ||
+        body.callStatus === 'callback' ||
+        body.callStatus === 'completed' ||
+        body.callStatus === 'disconnected'
+          ? (body.callStatus as CxCallStatus)
+          : undefined;
+      const formAnswers = normalizeMyIconVoipFormAnswers(body.formAnswers);
+
+      const survey = await cxRepo.createMyIconVoipSurvey(
+        {
+          customerName,
+          customerPhone,
+          idPelanggan,
+          idPermohonan,
+          sbu,
+          callStatus,
+          callOutcome,
+          agentNotes: typeof body.agentNotes === 'string' ? body.agentNotes : null,
+          callbackAt: typeof body.callbackAt === 'string' ? body.callbackAt : null,
+          formAnswers,
+        },
+        {
+          userId: req.user.sub,
+          userName: req.user.name,
+          role: req.user.role,
+        },
+      );
+      res.status(201).json({ survey });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/myicon-voip-surveys/:id', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        return;
+      }
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const customerName = String(body.customerName ?? '').trim();
+      const customerPhone = String(body.customerPhone ?? '').trim();
+      const idPelanggan = String(body.idPelanggan ?? '').trim();
+      const idPermohonan = String(body.idPermohonan ?? '').trim();
+      const sbu = String(body.sbu ?? '').trim();
+      const callOutcome = body.callOutcome as CxCallOutcome | undefined;
+
+      if (!customerName || !customerPhone || !idPelanggan || !idPermohonan || !sbu) {
+        res.status(400).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message:
+              'Data Responden (Nama Pelanggan, No telepon, ID Pelanggan, ID Permohonan, dan SBU) wajib diisi.',
+          },
+        });
+        return;
+      }
+      if (
+        callOutcome !== 'tersambung' &&
+        callOutcome !== 'tidak_diangkat' &&
+        callOutcome !== 'sibuk' &&
+        callOutcome !== 'nomor_salah' &&
+        callOutcome !== 'minta_callback'
+      ) {
+        res.status(400).json({
+          error: { code: 'VALIDATION_ERROR', message: 'Status panggilan tidak valid.' },
+        });
+        return;
+      }
+      const callStatus =
+        body.callStatus === 'pending' ||
+        body.callStatus === 'callback' ||
+        body.callStatus === 'completed' ||
+        body.callStatus === 'disconnected'
+          ? (body.callStatus as CxCallStatus)
+          : undefined;
+      const formAnswers = normalizeMyIconVoipFormAnswers(body.formAnswers);
+
+      const survey = await cxRepo.updateMyIconVoipSurvey(
+        String(req.params.id ?? ''),
+        {
+          customerName,
+          customerPhone,
+          idPelanggan,
+          idPermohonan,
+          sbu,
+          callStatus,
+          callOutcome,
+          agentNotes: typeof body.agentNotes === 'string' ? body.agentNotes : null,
+          callbackAt: typeof body.callbackAt === 'string' ? body.callbackAt : null,
+          formAnswers,
+        },
+        { userId: req.user.sub, role: req.user.role },
+      );
+      res.json({ survey });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/myicon-voip-surveys/bulk-delete', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        return;
+      }
+      const rawIds: unknown[] = Array.isArray(req.body?.surveyIds) ? req.body.surveyIds : [];
+      const surveyIds = rawIds.filter((v): v is string => typeof v === 'string');
+      const result = await cxRepo.deleteMyIconVoipSurveys(surveyIds, {
+        userId: req.user.sub,
+        role: req.user.role,
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/myicon-voip-surveys/:id', requireAgentReady, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        return;
+      }
+      const id = String(req.params.id ?? '').trim();
+      const result = await cxRepo.deleteMyIconVoipSurveys(id ? [id] : [], {
+        userId: req.user.sub,
+        role: req.user.role,
+      });
+      res.json(result);
     } catch (err) {
       next(err);
     }

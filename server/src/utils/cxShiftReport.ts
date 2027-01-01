@@ -2,6 +2,7 @@ import type {
   CxAgentActivityLog,
   CxGangguanFormAnswers,
   CxMyIconContactedMetricSource,
+  CxMyIconVoipSurveyRecord,
   CxShiftReportDailyPoint,
   CxShiftReportData,
   CxShiftReportScope,
@@ -146,8 +147,24 @@ export type ShiftReportTicketInput = Pick<
   | 'updatedAt'
 >;
 
+export type ShiftReportMyIconVoipInput = Pick<
+  CxMyIconVoipSurveyRecord,
+  | 'agentUserId'
+  | 'callStatus'
+  | 'callOutcome'
+  | 'myIconSatisfaction'
+  | 'usedVoip'
+  | 'voipSatisfaction'
+  | 'statusKelengkapan'
+  | 'formAnswers'
+  | 'formSubmittedAt'
+  | 'formUpdatedAt'
+  | 'createdAt'
+>;
+
 export function computeCxShiftReportData(params: {
   tickets: ShiftReportTicketInput[];
+  myIconVoipSurveys?: ShiftReportMyIconVoipInput[];
   agents: Array<Pick<UserRecord, 'id' | 'name' | 'isActive' | 'isOnDuty'>>;
   activityLogs: Array<Pick<CxAgentActivityLog, 'agentUserId' | 'agentName' | 'eventType' | 'createdAt'>>;
   templateConfig?: CxShiftReportTemplateConfig;
@@ -195,6 +212,8 @@ export function computeCxShiftReportData(params: {
       myIconUserCount: number;
       myIconSatisfiedCount: number;
       myIconUnsatisfiedCount: number;
+      voipSatisfiedCount: number;
+      voipUnsatisfiedCount: number;
     }
   >();
 
@@ -207,6 +226,8 @@ export function computeCxShiftReportData(params: {
         myIconUserCount: 0,
         myIconSatisfiedCount: 0,
         myIconUnsatisfiedCount: 0,
+        voipSatisfiedCount: 0,
+        voipUnsatisfiedCount: 0,
       };
       dailyBuckets.set(dateKey, bucket);
     }
@@ -274,6 +295,60 @@ export function computeCxShiftReportData(params: {
     }
   }
 
+  let voipDailySuccess = 0;
+  let voipDailyTotal = 0;
+  let voipCumulativeSuccess = 0;
+  let voipCumulativeTotal = 0;
+
+  for (const survey of params.myIconVoipSurveys ?? []) {
+    if (scope === 'agent' && params.targetAgentId && survey.agentUserId !== params.targetAgentId) {
+      continue;
+    }
+    const ts = survey.formUpdatedAt || survey.formSubmittedAt || survey.createdAt;
+    const workDateKey = ts ? formatWibDateKey(ts) : null;
+    if (workDateKey === reportDate && survey.agentUserId) {
+      ticketActiveAgentsOnDate.add(survey.agentUserId);
+    }
+
+    const isConnectedSurvey =
+      survey.callOutcome === 'tersambung' ||
+      survey.formAnswers?.berhasilTerhubung === 'Ya';
+    if (!isConnectedSurvey || survey.callStatus === 'pending' || survey.callStatus === 'disconnected') {
+      continue;
+    }
+
+    if (workDateKey) {
+      const b = ensureDay(workDateKey);
+      b.connectedCallCount += 1;
+      b.myIconUserCount += 1;
+      if (survey.myIconSatisfaction === 'puas') {
+        b.myIconSatisfiedCount += 1;
+      } else if (survey.myIconSatisfaction === 'tidak_puas') {
+        b.myIconUnsatisfiedCount += 1;
+      }
+      if (survey.voipSatisfaction === 'puas') {
+        b.voipSatisfiedCount += 1;
+      } else if (survey.voipSatisfaction === 'tidak_puas') {
+        b.voipUnsatisfiedCount += 1;
+      }
+    }
+
+    if (survey.usedVoip === 'ya') {
+      voipCumulativeTotal += 1;
+      const isVoipSuccess =
+        survey.callStatus === 'completed' &&
+        survey.statusKelengkapan === 'Lengkap' &&
+        survey.voipSatisfaction !== null;
+      if (isVoipSuccess) {
+        voipCumulativeSuccess += 1;
+      }
+      if (workDateKey === reportDate) {
+        voipDailyTotal += 1;
+        if (isVoipSuccess) voipDailySuccess += 1;
+      }
+    }
+  }
+
   // Resolve officer count for reportDate (logs on_duty/end_shift + active ticket workers, fallback ready agents for today)
   const officerSet = new Set<string>();
   const officerNameMap = new Map<string, string>();
@@ -320,6 +395,8 @@ export function computeCxShiftReportData(params: {
       myIconUserCount: b?.myIconUserCount ?? 0,
       myIconSatisfiedCount: b?.myIconSatisfiedCount ?? 0,
       myIconUnsatisfiedCount: b?.myIconUnsatisfiedCount ?? 0,
+      voipSatisfiedCount: b?.voipSatisfiedCount ?? 0,
+      voipUnsatisfiedCount: b?.voipUnsatisfiedCount ?? 0,
     });
     cursor = shiftDateKey(cursor, 1);
   }
@@ -342,6 +419,12 @@ export function computeCxShiftReportData(params: {
       gangguanRespondensi,
       totalSuccess: aktivasiSuccess + gangguanSuccess,
       totalRespondensi: aktivasiRespondensi + gangguanRespondensi,
+    },
+    voipSurvey: {
+      dailySuccess: voipDailySuccess,
+      dailyTotal: voipDailyTotal,
+      cumulativeSuccess: voipCumulativeSuccess,
+      cumulativeTotal: voipCumulativeTotal,
     },
     officerCount: officerSet.size,
     officerNames,

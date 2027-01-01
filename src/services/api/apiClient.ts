@@ -16,6 +16,10 @@ import type {
   CxEliminationConfig,
   CxEliminationPreset,
   CxGangguanFormAnswers,
+  CxMyIconVoipFormAnswers,
+  CxMyIconVoipSatisfactionStatus,
+  CxMyIconVoipSurveyRecord,
+  CxMyIconVoipSurveyStats,
   CxReassignMode,
   CxSamplingSummary,
   CxSbuTargetConfig,
@@ -750,6 +754,119 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+  cxListMyIconVoipSurveys(params?: {
+    assignedTo?: 'me';
+    agentUserId?: string;
+    callStatus?: CxCallStatus;
+    myIconSatisfaction?: CxMyIconVoipSatisfactionStatus | 'none';
+    voipSatisfaction?: CxMyIconVoipSatisfactionStatus | 'none';
+    dateFrom?: string;
+    dateTo?: string;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }) {
+    const query = new URLSearchParams();
+    if (params?.assignedTo) query.set('assignedTo', params.assignedTo);
+    if (params?.agentUserId) query.set('agentUserId', params.agentUserId);
+    if (params?.callStatus) query.set('callStatus', params.callStatus);
+    if (params?.myIconSatisfaction) query.set('myIconSatisfaction', params.myIconSatisfaction);
+    if (params?.voipSatisfaction) query.set('voipSatisfaction', params.voipSatisfaction);
+    if (params?.dateFrom) query.set('dateFrom', params.dateFrom);
+    if (params?.dateTo) query.set('dateTo', params.dateTo);
+    if (params?.q) query.set('q', params.q);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.pageSize) query.set('pageSize', String(params.pageSize));
+    const qs = query.toString();
+    return requestJson<{
+      items: CxMyIconVoipSurveyRecord[];
+      totalItems: number;
+      page: number;
+      pageSize: number;
+      totalPages: number;
+      stats: CxMyIconVoipSurveyStats;
+    }>(`/api/cx/myicon-voip-surveys${qs ? `?${qs}` : ''}`);
+  },
+  cxCreateMyIconVoipSurvey(payload: {
+    customerName: string;
+    customerPhone: string;
+    idPelanggan: string;
+    idPermohonan: string;
+    sbu: string;
+    callStatus?: CxCallStatus;
+    callOutcome: CxCallOutcome;
+    agentNotes?: string | null;
+    callbackAt?: string | null;
+    formAnswers: CxMyIconVoipFormAnswers;
+  }) {
+    return requestJson<{ survey: CxMyIconVoipSurveyRecord }>('/api/cx/myicon-voip-surveys', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  cxUpdateMyIconVoipSurvey(
+    id: string,
+    payload: {
+      customerName: string;
+      customerPhone: string;
+      idPelanggan: string;
+      idPermohonan: string;
+      sbu: string;
+      callStatus?: CxCallStatus;
+      callOutcome: CxCallOutcome;
+      agentNotes?: string | null;
+      callbackAt?: string | null;
+      formAnswers: CxMyIconVoipFormAnswers;
+    },
+  ) {
+    return requestJson<{ survey: CxMyIconVoipSurveyRecord }>(
+      `/api/cx/myicon-voip-surveys/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+  cxDeleteMyIconVoipSurvey(id: string) {
+    return requestJson<{ deletedCount: number; deletedIds: string[] }>(
+      `/api/cx/myicon-voip-surveys/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
+  },
+  cxBulkDeleteMyIconVoipSurveys(surveyIds: string[]) {
+    return requestJson<{ deletedCount: number; deletedIds: string[] }>(
+      '/api/cx/myicon-voip-surveys/bulk-delete',
+      {
+        method: 'POST',
+        body: JSON.stringify({ surveyIds }),
+      },
+    );
+  },
+  cxExportMyIconVoipSurveys(
+    format: 'xlsx' | 'csv',
+    params?: {
+      assignedTo?: 'me';
+      agentUserId?: string;
+      callStatus?: CxCallStatus;
+      myIconSatisfaction?: CxMyIconVoipSatisfactionStatus | 'none';
+      voipSatisfaction?: CxMyIconVoipSatisfactionStatus | 'none';
+      dateFrom?: string;
+      dateTo?: string;
+      q?: string;
+    },
+  ) {
+    const query = new URLSearchParams();
+    query.set('format', format);
+    if (params?.assignedTo) query.set('assignedTo', params.assignedTo);
+    if (params?.agentUserId) query.set('agentUserId', params.agentUserId);
+    if (params?.callStatus) query.set('callStatus', params.callStatus);
+    if (params?.myIconSatisfaction) query.set('myIconSatisfaction', params.myIconSatisfaction);
+    if (params?.voipSatisfaction) query.set('voipSatisfaction', params.voipSatisfaction);
+    if (params?.dateFrom) query.set('dateFrom', params.dateFrom);
+    if (params?.dateTo) query.set('dateTo', params.dateTo);
+    if (params?.q) query.set('q', params.q);
+    return requestBlob(`/api/cx/myicon-voip-surveys/export?${query.toString()}`);
   },
 };
 

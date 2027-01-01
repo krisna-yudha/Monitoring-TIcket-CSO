@@ -26,6 +26,8 @@ import {
 import {
   buildCxResultsCsv,
   buildCxResultsWorkbook,
+  buildMyIconVoipSurveyCsv,
+  buildMyIconVoipSurveyWorkbook,
   combineParsedExcelWorksheets,
   parseXlsxBuffer,
 } from '../services/cxExcelService.js';
@@ -43,17 +45,23 @@ import type {
   CxAgentActivityEventType,
   CxAgentActivityLog,
   CxBatchRecord,
+  CxCallOutcome,
+  CxCallStatus,
   CxColumnMapping,
   CxDashboardSummary,
   CxDistributionMode,
   CxEliminationConfig,
   CxEliminationPreset,
   CxGangguanFormAnswers,
+  CxMyIconVoipFormAnswers,
+  CxMyIconVoipSatisfactionStatus,
+  CxMyIconVoipSurveyRecord,
   CxSbuTargetConfig,
   CxShiftReportScope,
   CxTicketRecord,
   SpreadsheetColumn,
   UserRecord,
+  UserRole,
 } from '../types/domain.js';
 
 async function buildSampleXlsxBuffer(): Promise<Buffer> {
@@ -188,6 +196,7 @@ function createCxTestEnv() {
 
   const batches = new Map<string, CxBatchRecord>();
   const tickets = new Map<string, CxTicketRecord>();
+  const myIconVoipSurveys = new Map<string, CxMyIconVoipSurveyRecord>();
   const presets = new Map<string, CxEliminationPreset>();
   const activityLogs: CxAgentActivityLog[] = [];
   let sbuTargetConfig: CxSbuTargetConfig = buildDefaultSbuTargetConfig();
@@ -698,6 +707,7 @@ function createCxTestEnv() {
       }
       const sbuAnalytics = computeCxSbuAndMyIconAnalytics({
         tickets: eligible,
+        myIconVoipSurveys: filters?.batchId ? [] : Array.from(myIconVoipSurveys.values()),
         columnsByBatchId,
         targetConfig: sbuTargetConfig,
         dateFrom: filters?.dateFrom,
@@ -833,6 +843,7 @@ function createCxTestEnv() {
     }) {
       return computeCxShiftReportData({
         tickets: Array.from(tickets.values()),
+        myIconVoipSurveys: filters?.batchId ? [] : Array.from(myIconVoipSurveys.values()),
         agents: Array.from(users.values())
           .map((i) => i.user)
           .filter((u) => u.role === 'agent'),
@@ -845,6 +856,264 @@ function createCxTestEnv() {
         scope: filters?.scope,
         targetAgentId: filters?.targetAgentId,
         batchId: filters?.batchId,
+      });
+    },
+    async createMyIconVoipSurvey(
+      payload: {
+        customerName: string;
+        customerPhone: string;
+        idPelanggan: string;
+        idPermohonan: string;
+        sbu: string;
+        callStatus?: CxCallStatus;
+        callOutcome: CxCallOutcome;
+        agentNotes?: string | null;
+        callbackAt?: string | null;
+        formAnswers: CxMyIconVoipFormAnswers;
+      },
+      actor: { userId: string; userName?: string | null; role: UserRole },
+    ) {
+      const id = `cxmv_${myIconVoipSurveys.size + 1}`;
+      const ts = new Date().toISOString();
+      const callStatus: CxCallStatus =
+        payload.callStatus ??
+        (payload.callOutcome === 'tersambung'
+          ? 'completed'
+          : payload.callOutcome === 'minta_callback'
+            ? 'callback'
+            : 'disconnected');
+      const isConnected =
+        payload.callOutcome === 'tersambung' && payload.formAnswers.berhasilTerhubung !== 'Tidak';
+      const myIconSatisfaction: CxMyIconVoipSatisfactionStatus | null =
+        isConnected && payload.formAnswers.kepuasanMyIcon === 'Puas'
+          ? 'puas'
+          : isConnected && payload.formAnswers.kepuasanMyIcon === 'Tidak puas'
+            ? 'tidak_puas'
+            : null;
+      const usedVoip =
+        isConnected && payload.formAnswers.pernahGunakanVoip === 'Ya'
+          ? 'ya'
+          : isConnected && payload.formAnswers.pernahGunakanVoip === 'Tidak'
+            ? 'tidak'
+            : null;
+      const voipSatisfaction: CxMyIconVoipSatisfactionStatus | null =
+        usedVoip === 'ya' && payload.formAnswers.puasKualitasSuaraVoip === 'Ya'
+          ? 'puas'
+          : usedVoip === 'ya' && payload.formAnswers.puasKualitasSuaraVoip === 'Tidak'
+            ? 'tidak_puas'
+            : null;
+      const record: CxMyIconVoipSurveyRecord = {
+        id,
+        agentUserId: actor.userId,
+        agentName: actor.userName ?? payload.formAnswers.namaOnlineCso ?? null,
+        customerName: payload.customerName,
+        customerPhone: payload.customerPhone,
+        idPelanggan: payload.idPelanggan,
+        idPermohonan: payload.idPermohonan,
+        sbu: payload.sbu,
+        callStatus,
+        callOutcome: payload.callOutcome,
+        myIconSatisfaction,
+        usedVoip,
+        voipSatisfaction,
+        statusKelengkapan: payload.formAnswers.statusKelengkapan ?? null,
+        agentNotes: payload.agentNotes ?? null,
+        callbackAt: callStatus === 'callback' ? (payload.callbackAt ?? null) : null,
+        formAnswers: payload.formAnswers,
+        formSubmittedAt: ts,
+        formUpdatedAt: ts,
+        formUpdatedByUserId: actor.userId,
+        formUpdatedByName: actor.userName ?? null,
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      myIconVoipSurveys.set(id, record);
+      return record;
+    },
+    async updateMyIconVoipSurvey(
+      id: string,
+      payload: {
+        customerName: string;
+        customerPhone: string;
+        idPelanggan: string;
+        idPermohonan: string;
+        sbu: string;
+        callStatus?: CxCallStatus;
+        callOutcome: CxCallOutcome;
+        agentNotes?: string | null;
+        callbackAt?: string | null;
+        formAnswers: CxMyIconVoipFormAnswers;
+      },
+      actor: { userId: string; role: UserRole },
+    ) {
+      const existing = myIconVoipSurveys.get(id);
+      if (!existing) throw new CxRepositoryError(404, 'SURVEY_NOT_FOUND', 'Not found');
+      if (actor.role !== 'admin' && actor.role !== 'team_leader' && existing.agentUserId !== actor.userId) {
+        throw new CxRepositoryError(403, 'NOT_SURVEY_OWNER', 'Forbidden');
+      }
+      const ts = new Date().toISOString();
+      const callStatus = payload.callStatus ?? existing.callStatus;
+      const isConnected =
+        payload.callOutcome === 'tersambung' && payload.formAnswers.berhasilTerhubung !== 'Tidak';
+      const updated: CxMyIconVoipSurveyRecord = {
+        ...existing,
+        customerName: payload.customerName,
+        customerPhone: payload.customerPhone,
+        idPelanggan: payload.idPelanggan,
+        idPermohonan: payload.idPermohonan,
+        sbu: payload.sbu,
+        callStatus,
+        callOutcome: payload.callOutcome,
+        myIconSatisfaction:
+          isConnected && payload.formAnswers.kepuasanMyIcon === 'Puas'
+            ? 'puas'
+            : isConnected && payload.formAnswers.kepuasanMyIcon === 'Tidak puas'
+              ? 'tidak_puas'
+              : null,
+        usedVoip:
+          isConnected && payload.formAnswers.pernahGunakanVoip === 'Ya'
+            ? 'ya'
+            : isConnected && payload.formAnswers.pernahGunakanVoip === 'Tidak'
+              ? 'tidak'
+              : null,
+        voipSatisfaction:
+          isConnected &&
+          payload.formAnswers.pernahGunakanVoip === 'Ya' &&
+          payload.formAnswers.puasKualitasSuaraVoip === 'Ya'
+            ? 'puas'
+            : isConnected &&
+                payload.formAnswers.pernahGunakanVoip === 'Ya' &&
+                payload.formAnswers.puasKualitasSuaraVoip === 'Tidak'
+              ? 'tidak_puas'
+              : null,
+        statusKelengkapan: payload.formAnswers.statusKelengkapan ?? null,
+        agentNotes: payload.agentNotes ?? null,
+        callbackAt: callStatus === 'callback' ? (payload.callbackAt ?? null) : null,
+        formAnswers: payload.formAnswers,
+        formUpdatedAt: ts,
+        updatedAt: ts,
+      };
+      myIconVoipSurveys.set(id, updated);
+      return updated;
+    },
+    async deleteMyIconVoipSurveys(ids: string[], actor: { userId: string; role: UserRole }) {
+      const deletedIds: string[] = [];
+      for (const id of ids) {
+        const existing = myIconVoipSurveys.get(id);
+        if (!existing) continue;
+        if (actor.role === 'agent' && existing.agentUserId !== actor.userId) {
+          throw new CxRepositoryError(403, 'FORBIDDEN', 'Forbidden');
+        }
+        myIconVoipSurveys.delete(id);
+        deletedIds.push(id);
+      }
+      if (deletedIds.length === 0) throw new CxRepositoryError(404, 'SURVEY_NOT_FOUND', 'Not found');
+      return { deletedCount: deletedIds.length, deletedIds };
+    },
+    async listMyIconVoipSurveys(filters: {
+      agentUserId?: string;
+      callStatus?: CxCallStatus;
+      myIconSatisfaction?: CxMyIconVoipSatisfactionStatus | 'none';
+      voipSatisfaction?: CxMyIconVoipSatisfactionStatus | 'none';
+      q?: string;
+      page?: number;
+      pageSize?: number;
+    }) {
+      const base = Array.from(myIconVoipSurveys.values()).filter((item) => {
+        if (filters.agentUserId && item.agentUserId !== filters.agentUserId) return false;
+        if (filters.q?.trim()) {
+          const needle = filters.q.trim().toLowerCase();
+          if (
+            !item.customerName.toLowerCase().includes(needle) &&
+            !item.idPelanggan.toLowerCase().includes(needle) &&
+            !item.idPermohonan.toLowerCase().includes(needle) &&
+            !item.sbu.toLowerCase().includes(needle)
+          ) {
+            return false;
+          }
+        }
+        return true;
+      });
+      const filtered = base.filter((item) => {
+        if (filters.callStatus && item.callStatus !== filters.callStatus) return false;
+        if (filters.myIconSatisfaction === 'none' && item.myIconSatisfaction !== null) return false;
+        if (
+          filters.myIconSatisfaction &&
+          filters.myIconSatisfaction !== 'none' &&
+          item.myIconSatisfaction !== filters.myIconSatisfaction
+        ) {
+          return false;
+        }
+        if (filters.voipSatisfaction === 'none' && item.voipSatisfaction !== null) return false;
+        if (
+          filters.voipSatisfaction &&
+          filters.voipSatisfaction !== 'none' &&
+          item.voipSatisfaction !== filters.voipSatisfaction
+        ) {
+          return false;
+        }
+        return true;
+      });
+      return {
+        items: filtered,
+        totalItems: filtered.length,
+        page: 1,
+        pageSize: 20,
+        totalPages: 1,
+        stats: {
+          total: base.length,
+          completed: base.filter((i) => i.callStatus === 'completed').length,
+          callback: base.filter((i) => i.callStatus === 'callback').length,
+          disconnected: base.filter((i) => i.callStatus === 'disconnected').length,
+          connected: base.filter(
+            (i) => i.callOutcome === 'tersambung' && i.callStatus !== 'disconnected',
+          ).length,
+          puasMyIcon: base.filter((i) => i.myIconSatisfaction === 'puas').length,
+          tidakPuasMyIcon: base.filter((i) => i.myIconSatisfaction === 'tidak_puas').length,
+          voipUsed: base.filter((i) => i.usedVoip === 'ya').length,
+          voipPuas: base.filter((i) => i.voipSatisfaction === 'puas').length,
+          voipTidakPuas: base.filter((i) => i.voipSatisfaction === 'tidak_puas').length,
+        },
+      };
+    },
+    async exportMyIconVoipSurveys(filters: {
+      agentUserId?: string;
+      callStatus?: CxCallStatus;
+      myIconSatisfaction?: CxMyIconVoipSatisfactionStatus | 'none';
+      voipSatisfaction?: CxMyIconVoipSatisfactionStatus | 'none';
+      q?: string;
+    }) {
+      return Array.from(myIconVoipSurveys.values()).filter((item) => {
+        if (filters.agentUserId && item.agentUserId !== filters.agentUserId) return false;
+        if (filters.callStatus && item.callStatus !== filters.callStatus) return false;
+        if (filters.myIconSatisfaction === 'none' && item.myIconSatisfaction !== null) return false;
+        if (
+          filters.myIconSatisfaction &&
+          filters.myIconSatisfaction !== 'none' &&
+          item.myIconSatisfaction !== filters.myIconSatisfaction
+        ) {
+          return false;
+        }
+        if (filters.voipSatisfaction === 'none' && item.voipSatisfaction !== null) return false;
+        if (
+          filters.voipSatisfaction &&
+          filters.voipSatisfaction !== 'none' &&
+          item.voipSatisfaction !== filters.voipSatisfaction
+        ) {
+          return false;
+        }
+        if (filters.q?.trim()) {
+          const needle = filters.q.trim().toLowerCase();
+          if (
+            !item.customerName.toLowerCase().includes(needle) &&
+            !item.idPelanggan.toLowerCase().includes(needle) &&
+            !item.idPermohonan.toLowerCase().includes(needle) &&
+            !item.sbu.toLowerCase().includes(needle)
+          ) {
+            return false;
+          }
+        }
+        return true;
       });
     },
   } as unknown as CxRepository;
@@ -2706,5 +2975,191 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
       .join(' | ');
     expect(sheetText).toContain("'=INBOUND_NOTE");
     expect(sheetText).toContain('Tim CX Nusantara');
+  });
+
+  it('supports standalone Call Ratting MyICON+ dan VoIP workflow, RBAC, Excel/CSV export, and feeds Dashboard CX & Shift Report', async () => {
+    const { app } = createCxTestEnv();
+
+    const ag1Login = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'agent1', password: 'agent123' });
+    const ag2Login = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'agent2', password: 'agent123' });
+    const tlLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'tl_cx', password: 'tl123' });
+
+    const ag1Token = ag1Login.body.token as string;
+    const ag2Token = ag2Login.body.token as string;
+    const tlToken = tlLogin.body.token as string;
+
+    // 1. Agent CX Off-Duty cannot access or create Rating MyICON+ & VoIP
+    const blockedGet = await request(app)
+      .get('/api/cx/myicon-voip-surveys')
+      .set('Authorization', `Bearer ${ag1Token}`);
+    expect(blockedGet.status).toBe(403);
+    expect(blockedGet.body.error.code).toBe('AGENT_NOT_READY');
+
+    // Ready both agents
+    await request(app)
+      .patch('/api/cx/duty')
+      .set('Authorization', `Bearer ${ag1Token}`)
+      .send({ isOnDuty: true });
+    await request(app)
+      .patch('/api/cx/duty')
+      .set('Authorization', `Bearer ${ag2Token}`)
+      .send({ isOnDuty: true });
+
+    // 2. Agent 1 submits a Puas MyICON+ & Puas VoIP survey (no upload needed)
+    const create1 = await request(app)
+      .post('/api/cx/myicon-voip-surveys')
+      .set('Authorization', `Bearer ${ag1Token}`)
+      .send({
+        customerName: 'Bapak Budi Rating',
+        customerPhone: '08129999001',
+        idPelanggan: 'PEL-MY-01',
+        idPermohonan: 'PRM-MY-01',
+        sbu: 'Jawa Tengah',
+        callOutcome: 'tersambung',
+        callStatus: 'completed',
+        agentNotes: 'Pelanggan puas aplikasi & VoIP jernih',
+        formAnswers: {
+          formVersion: 'myicon_voip_v1',
+          namaOnlineCso: 'Rina CX',
+          namaPelanggan: 'Bapak Budi Rating',
+          noTelepon: '08129999001',
+          idPelanggan: 'PEL-MY-01',
+          idPermohonan: 'PRM-MY-01',
+          sbu: 'Jawa Tengah',
+          berhasilTerhubung: 'Ya',
+          greetingStatus: 'Benar',
+          bersediaSurvei: 'Bersedia',
+          kepuasanMyIcon: 'Puas',
+          jenisSmartphone: 'Android',
+          fiturBermanfaatMyIcon: 'Call Center (VoIP)',
+          pernahGunakanVoip: 'Ya',
+          frekuensiVoip: 'Setiap Hari',
+          puasKualitasSuaraVoip: 'Ya',
+          voipHematBiaya: 'Ya',
+          kendalaVoip: 'Tidak',
+          saranVoip: 'Pertahankan kualitas',
+          statusKelengkapan: 'Lengkap',
+          keteranganTambahan: 'Pelanggan puas aplikasi & VoIP jernih',
+          tindakLanjutAdvanceSolver: ['Tidak perlu tindak lanjut Advance Solver'],
+        },
+      });
+    expect(create1.status).toBe(201);
+    expect(create1.body.survey.myIconSatisfaction).toBe('puas');
+    expect(create1.body.survey.voipSatisfaction).toBe('puas');
+
+    // 3. Agent 2 submits a Tidak Puas MyICON+ survey
+    const create2 = await request(app)
+      .post('/api/cx/myicon-voip-surveys')
+      .set('Authorization', `Bearer ${ag2Token}`)
+      .send({
+        customerName: 'Ibu Sari Rating',
+        customerPhone: '08129999002',
+        idPelanggan: 'PEL-MY-02',
+        idPermohonan: 'PRM-MY-02',
+        sbu: 'Jawa Barat',
+        callOutcome: 'tersambung',
+        callStatus: 'completed',
+        agentNotes: '=FORMULA_NOTE_TEST',
+        formAnswers: {
+          formVersion: 'myicon_voip_v1',
+          namaOnlineCso: 'Sari CX',
+          namaPelanggan: 'Ibu Sari Rating',
+          noTelepon: '08129999002',
+          idPelanggan: 'PEL-MY-02',
+          idPermohonan: 'PRM-MY-02',
+          sbu: 'Jawa Barat',
+          berhasilTerhubung: 'Ya',
+          greetingStatus: 'Benar',
+          bersediaSurvei: 'Bersedia',
+          kepuasanMyIcon: 'Tidak puas',
+          kendalaMyIconTidakPuas: 'Ya',
+          detailKendala: 'Aplikasi lambat saat cek tagihan',
+          saranMyIcon: 'Percepat loading aplikasi',
+          statusKelengkapan: 'Lengkap',
+          keteranganTambahan: '=FORMULA_NOTE_TEST',
+          tindakLanjutAdvanceSolver: ['Perlu tindak lanjut Advance Solver (Outbound call)'],
+        },
+      });
+    expect(create2.status).toBe(201);
+    expect(create2.body.survey.myIconSatisfaction).toBe('tidak_puas');
+
+    // 4. Agent 1 sees ONLY own entry; Team Leader sees ALL entries & filters
+    const ag1List = await request(app)
+      .get('/api/cx/myicon-voip-surveys')
+      .set('Authorization', `Bearer ${ag1Token}`);
+    expect(ag1List.status).toBe(200);
+    expect(ag1List.body.items).toHaveLength(1);
+    expect(ag1List.body.items[0].idPermohonan).toBe('PRM-MY-01');
+
+    const tlList = await request(app)
+      .get('/api/cx/myicon-voip-surveys')
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(tlList.status).toBe(200);
+    expect(tlList.body.items).toHaveLength(2);
+    expect(tlList.body.stats).toMatchObject({
+      total: 2,
+      connected: 2,
+      puasMyIcon: 1,
+      tidakPuasMyIcon: 1,
+      voipUsed: 1,
+      voipPuas: 1,
+      voipTidakPuas: 0,
+    });
+
+    // 5. Dashboard CX MyICON+ charts include connected, Puas & Tidak Puas counts
+    const dashRes = await request(app)
+      .get('/api/cx/dashboard')
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(dashRes.status).toBe(200);
+    expect(dashRes.body.summary.myIconTrend.totalCallConnected).toBe(2);
+    expect(dashRes.body.summary.myIconTrend.totalSatisfied).toBe(1);
+    expect(dashRes.body.summary.myIconTrend.totalUnsatisfied).toBe(1);
+    expect(dashRes.body.summary.myIconTrend.voipTotalRespondensi).toBe(1);
+    expect(dashRes.body.summary.myIconTrend.voipSatisfiedTotal).toBe(1);
+    expect(dashRes.body.summary.myIconTrend.ratingSurveyTotal).toBe(2);
+
+    // 6. Shift Report incorporates live VoIP stats
+    const shiftRes = await request(app)
+      .get('/api/cx/shift-report')
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(shiftRes.status).toBe(200);
+    expect(shiftRes.body.report.voipSurvey).toMatchObject({
+      dailySuccess: 1,
+      dailyTotal: 1,
+      cumulativeSuccess: 1,
+      cumulativeTotal: 1,
+    });
+
+    // 7. Export Excel & CSV neutralizes formulas & follows GForm headings
+    const xlsxExportRes = await request(app)
+      .get('/api/cx/myicon-voip-surveys/export?format=xlsx')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+    expect(xlsxExportRes.status).toBe(200);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(xlsxExportRes.body as unknown as ArrayBuffer);
+    const ws = wb.getWorksheet('Rating MyICON+ & VoIP')!;
+    expect(ws).toBeDefined();
+    const headerValues = (ws.getRow(1).values as string[]).slice(1);
+    expect(headerValues).toContain('Kepuasan aplikasi MyICON+');
+    expect(headerValues).toContain('Tindak lanjut Advance Solver');
+    const allCellsText = ws.getSheetValues().flat().join(' | ');
+    expect(allCellsText).toContain("'=FORMULA_NOTE_TEST");
+
+    const csvStr = buildMyIconVoipSurveyCsv(tlList.body.items);
+    expect(csvStr).toContain("'=FORMULA_NOTE_TEST");
+    const directWb = await buildMyIconVoipSurveyWorkbook(tlList.body.items);
+    expect(directWb.byteLength).toBeGreaterThan(100);
   });
 });

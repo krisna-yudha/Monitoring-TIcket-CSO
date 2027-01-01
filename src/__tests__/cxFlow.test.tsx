@@ -3525,4 +3525,384 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       );
     });
   });
+
+  it('keeps wizard on sec_27 / sec_15 and stays on /bucket when selecting "Tidak perlu tindak lanjut NS" on Gangguan & Aktivasi', async () => {
+    const readyAgent: AuthUser = { ...agentUser, isOnDuty: true };
+    const nsBatch: CxBatchRecord = {
+      ...sampleBatch,
+      id: 'cxb_ns_1',
+      columns: [
+        ...sampleBatch.columns,
+        { key: 'col_8', label: 'Nama SBU', rawLabel: 'Nama SBU', index: 8, isUnnamed: false },
+      ],
+    };
+    const gangTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_ns_gang',
+      batchId: 'cxb_ns_1',
+      ticketNo: 'TKT-NS-1',
+      customerName: 'Ibu Ningsih',
+      sourceCategory: 'Keluhan',
+      serviceType: 'keluhan',
+      cells: {
+        col_0: 'List Ticketing Retail',
+        col_1: 'TKT-NS-1',
+        col_2: 'PEL-NS-1',
+        col_3: 'Keluhan',
+        col_8: 'Jawa Tengah',
+      },
+    };
+    const aktTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_ns_akt',
+      batchId: 'cxb_ns_1',
+      ticketNo: 'PRM-NS-2',
+      customerName: 'Bapak Joko',
+      sourceCategory: 'New Activation',
+      serviceType: 'new_activation',
+      cells: {
+        col_0: 'Installation List',
+        col_1: 'PRM-NS-2',
+        col_2: 'PEL-NS-2',
+        col_3: 'New Activation',
+        col_8: 'Jawa Timur',
+      },
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [nsBatch] });
+    vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [gangTicket, aktTicket],
+      totalItems: 2,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+      statusCounts: { pending: 2, callback: 0, completed: 0, disconnected: 0 },
+    });
+    const submitSpy = vi.spyOn(apiClient, 'cxSubmitTicketForm').mockImplementation(async (id, p) => ({
+      ticket: {
+        ...(id === gangTicket.id ? gangTicket : aktTicket),
+        callStatus: p.callStatus ?? 'completed',
+        callOutcome: p.callOutcome,
+        conformityStatus: p.conformityStatus,
+        formAnswers: p.formAnswers,
+        formSubmittedAt: now,
+        formUpdatedAt: now,
+      },
+    }));
+
+    renderAgentAt('/bucket', readyAgent);
+
+    // 1. Gangguan Disconnected -> reaches sec_27 Keterangan & Tindak Lanjut NS -> click "Tidak perlu tindak lanjut NS"
+    const tktMatches1 = await screen.findAllByText('TKT-NS-1');
+    const row1 = tktMatches1.find((el) => el.closest('tr'))!.closest('tr')!;
+    fireEvent.click(within(row1).getByRole('button', { name: /Tidak Terhubung/i }));
+    const dialog1 = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog1).getByLabelText('Tidak lengkap'));
+    fireEvent.click(within(dialog1).getByRole('button', { name: /Lanjut/i }));
+    expect(await within(dialog1).findByText(/Bagian 27: KETERANGAN/i)).toBeInTheDocument();
+
+    fireEvent.change(within(dialog1).getByLabelText(/Masukkan keterangan tambahan/i), {
+      target: { value: 'Tidak diangkat setelah 2x percobaan' },
+    });
+    const nsNoBtn1 = within(dialog1).getByRole('checkbox', { name: /Tidak perlu tindak lanjut NS/i });
+    fireEvent.click(nsNoBtn1);
+
+    // Verify modal stays open on sec_27 (NOT thrown back to slide 1 or Dashboard CX)
+    expect(within(dialog1).getByText(/Bagian 27: KETERANGAN/i)).toBeInTheDocument();
+    expect(nsNoBtn1).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('heading', { name: /Bucket Saya/i })).toBeInTheDocument();
+
+    fireEvent.click(within(dialog1).getByRole('button', { name: /Simpan Form Konfirmasi/i }));
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith(
+        'cxt_ns_gang',
+        expect.objectContaining({
+          formAnswers: expect.objectContaining({
+            tindakLanjutNs: ['Tidak perlu tindak lanjut NS'],
+          }),
+        }),
+      );
+    });
+    // Still in Bucket Saya, NOT thrown to Dashboard CX
+    expect(screen.getByRole('heading', { name: /Bucket Saya/i })).toBeInTheDocument();
+
+    // 2. Aktivasi Connected via sec_11 ("Tidak") -> sec_14 -> sec_15 Keterangan & Tindak Lanjut NS
+    const tktMatches2 = await screen.findAllByText('PRM-NS-2');
+    const row2 = tktMatches2.find((el) => el.closest('tr'))!.closest('tr')!;
+    fireEvent.click(within(row2).getByRole('button', { name: /Call Terhubung/i }));
+    const dialog2 = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog2).getByLabelText('Benar'));
+    fireEvent.click(within(dialog2).getByRole('button', { name: /Lanjut/i }));
+    fireEvent.click(within(dialog2).getByLabelText('Bersedia'));
+    fireEvent.click(within(dialog2).getByRole('button', { name: /Lanjut/i }));
+    fireEvent.click(within(dialog2).getByLabelText('Bisa namun kendala'));
+    fireEvent.click(within(dialog2).getByRole('button', { name: /Lanjut/i }));
+    fireEvent.click(within(dialog2).getByLabelText('Tidak'));
+    fireEvent.click(within(dialog2).getByRole('button', { name: /Lanjut/i }));
+    fireEvent.click(within(dialog2).getByLabelText('Tidak lengkap'));
+    fireEvent.click(within(dialog2).getByRole('button', { name: /Lanjut/i }));
+
+    expect(
+      await within(dialog2).findByText(/Bagian 15: Keterangan & Tindak Lanjut NS/i),
+    ).toBeInTheDocument();
+    fireEvent.change(within(dialog2).getByLabelText(/Masukkan keterangan tambahan/i), {
+      target: { value: 'Kendala aktivasi dicatat untuk tim lapangan' },
+    });
+    const nsNoBtn2 = within(dialog2).getByRole('checkbox', { name: /Tidak perlu tindak lanjut NS/i });
+    fireEvent.click(nsNoBtn2);
+    expect(
+      within(dialog2).getByText(/Bagian 15: Keterangan & Tindak Lanjut NS/i),
+    ).toBeInTheDocument();
+    expect(nsNoBtn2).toHaveAttribute('aria-checked', 'true');
+
+    fireEvent.click(within(dialog2).getByRole('button', { name: /Simpan Form Konfirmasi/i }));
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith(
+        'cxt_ns_akt',
+        expect.objectContaining({
+          formAnswers: expect.objectContaining({
+            tindakLanjutNs: ['Tidak perlu tindak lanjut NS'],
+          }),
+        }),
+      );
+    });
+    expect(screen.getByRole('heading', { name: /Bucket Saya/i })).toBeInTheDocument();
+  });
+
+  it('adds "Call Ratting Myicon+ dan Voip" shortcut below Hasil Pengisian for Agent CX, enforces Ready gate, submits formmycon flow, and shows TL separate answers menu + Dashboard charts', async () => {
+    const offDutyAgent: AuthUser = { ...agentUser, isOnDuty: false };
+    const readyAgent: AuthUser = { ...agentUser, isOnDuty: true };
+    const tlUser: AuthUser = {
+      id: 'usr_tl_1',
+      name: 'Budi TL CX',
+      username: 'tl_cx',
+      role: 'team_leader',
+      subRole: 'Team Leader Customer Experience',
+      isActive: true,
+      isOnDuty: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const createdSurvey = {
+      id: 'cxmv_1',
+      agentUserId: readyAgent.id,
+      agentName: readyAgent.name,
+      customerName: 'Ibu Ratna MyICON',
+      customerPhone: '08137778889',
+      idPelanggan: 'PEL-MY-100',
+      idPermohonan: 'PRM-MY-100',
+      sbu: 'Jawa Tengah',
+      callStatus: 'completed' as const,
+      callOutcome: 'tersambung' as const,
+      myIconSatisfaction: 'puas' as const,
+      usedVoip: 'ya' as const,
+      voipSatisfaction: 'puas' as const,
+      statusKelengkapan: 'Lengkap' as const,
+      agentNotes: 'Pelanggan puas VoIP jernih',
+      callbackAt: null,
+      formAnswers: {
+        formVersion: 'myicon_voip_v1' as const,
+        kepuasanMyIcon: 'Puas' as const,
+        puasKualitasSuaraVoip: 'Ya' as const,
+        statusKelengkapan: 'Lengkap' as const,
+        tindakLanjutAdvanceSolver: ['Tidak perlu tindak lanjut Advance Solver'],
+      },
+      formSubmittedAt: now,
+      formUpdatedAt: now,
+      formUpdatedByUserId: readyAgent.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [] });
+    vi.spyOn(apiClient, 'cxGetAgents').mockResolvedValue({ agents: [] });
+    vi.spyOn(apiClient, 'cxGetDashboard').mockResolvedValue({
+      summary: {
+        totalUploaded: 0,
+        totalEligible: 0,
+        totalEliminated: 0,
+        totalUnassigned: 0,
+        totalDistributed: 0,
+        pendingCount: 0,
+        callbackCount: 0,
+        completedCount: 0,
+        disconnectedCount: 0,
+        sesuaiCount: 0,
+        tidakSesuaiCount: 0,
+        keluhanStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
+        newActivationStats: { total: 0, completed: 0, sesuai: 0, tidakSesuai: 0 },
+        agents: [],
+        myIconTrend: {
+          baselineConnected: 0,
+          totalNewConnected: 0,
+          totalCallConnected: 1,
+          totalSatisfied: 1,
+          totalUnsatisfied: 0,
+          voipTotalRespondensi: 1,
+          voipSatisfiedTotal: 1,
+          voipUnsatisfiedTotal: 0,
+          ratingSurveyTotal: 1,
+          currentAccumulation: 0,
+          points: [
+            {
+              dateKey: '2027-01-01',
+              label: '01/01/2027',
+              dailyConnected: 1,
+              dailyMyIconAdded: 0,
+              cumulativeConnected: 0,
+              myIconSatisfied: 1,
+              myIconUnsatisfied: 0,
+              voipSatisfied: 1,
+              voipUnsatisfied: 0,
+              ratingSurveyConnected: 1,
+            },
+          ],
+        },
+      },
+    });
+    vi.spyOn(apiClient, 'cxListMyIconVoipSurveys').mockResolvedValue({
+      items: [createdSurvey],
+      totalItems: 1,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+      stats: {
+        total: 1,
+        completed: 1,
+        callback: 0,
+        disconnected: 0,
+        connected: 1,
+        puasMyIcon: 1,
+        tidakPuasMyIcon: 0,
+        voipUsed: 1,
+        voipPuas: 1,
+        voipTidakPuas: 0,
+      },
+    });
+    const createSurveySpy = vi
+      .spyOn(apiClient, 'cxCreateMyIconVoipSurvey')
+      .mockResolvedValue({ survey: createdSurvey });
+
+    // 1. Off-duty Agent sees shortcut right below Hasil Pengisian & hits Ready gate on /rating-myicon
+    const firstRender = renderAgentAt('/rating-myicon', offDutyAgent);
+    const desktopNav = screen.getByRole('complementary', {
+      name: /Navigasi Customer Experience/i,
+    });
+    const navLinks = within(desktopNav).getAllByRole('link');
+    expect(navLinks.map((a) => a.textContent?.trim())).toEqual([
+      'Dashboard CX',
+      'Bucket Saya',
+      'Hasil Pengisian',
+      'Call Ratting Myicon+ dan Voip',
+    ]);
+    expect(screen.getByText(/Akun Anda Belum Ready \(Belum On-Duty\)/i)).toBeInTheDocument();
+    firstRender.unmount();
+
+    // 2. Ready Agent opens Call Ratting Myicon+ dan Voip directly (no upload required) and completes formmycon popup
+    const agentRender = renderAgentAt('/rating-myicon', readyAgent);
+    const openCallBtn = await screen.findByRole('button', { name: /\+ Call Terhubung/i });
+    fireEvent.click(openCallBtn);
+
+    const dialog = await screen.findByRole('dialog');
+    // Backdrop barrier check: clicking backdrop does NOT close dialog
+    fireEvent.click(screen.getByTestId('mv-form-backdrop'));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    fireEvent.change(within(dialog).getByLabelText(/Nama Pelanggan \*/i), {
+      target: { value: 'Ibu Ratna MyICON' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/No telepon \*/i), {
+      target: { value: '08137778889' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/ID Pelanggan \*/i), {
+      target: { value: 'PEL-MY-100' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/ID Permohonan \*/i), {
+      target: { value: 'PRM-MY-100' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/SBU \*/i), {
+      target: { value: 'Jawa Tengah' },
+    });
+
+    // Greeting -> Benar
+    fireEvent.click(within(dialog).getByLabelText('Benar'));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Lanjut/i }));
+    // Kesediaan -> Bersedia
+    fireEvent.click(within(dialog).getByLabelText('Bersedia'));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Lanjut/i }));
+    // Kepuasan MyICON+ -> Puas
+    fireEvent.click(within(dialog).getByLabelText('Puas'));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Lanjut/i }));
+    // Puas terhadap MyICON+: Android + Call Center (VoIP)
+    fireEvent.click(within(dialog).getByLabelText('Android'));
+    fireEvent.click(within(dialog).getByLabelText('Call Center (VoIP)'));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Lanjut/i }));
+    // Pernah Gunakan VoIP -> Ya
+    fireEvent.click(within(dialog).getByLabelText('Ya'));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Lanjut/i }));
+    // VoIP / Call Center -> Setiap Hari + Ya
+    fireEvent.click(within(dialog).getByLabelText('Setiap Hari'));
+    fireEvent.click(within(dialog).getByLabelText('Ya'));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Lanjut/i }));
+    // Hemat Biaya VoIP -> Ya
+    fireEvent.click(within(dialog).getByLabelText('Ya'));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Lanjut/i }));
+    // Kendala VoIP -> Tidak
+    fireEvent.click(within(dialog).getByLabelText('Tidak'));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Lanjut/i }));
+    // Saran VoIP
+    fireEvent.change(within(dialog).getByLabelText(/fitur telepon digital atau Call Center/i), {
+      target: { value: 'Suara sudah jernih' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Lanjut/i }));
+    // Closing -> Lanjut
+    expect(within(dialog).getByText(/Naskah Closing/i)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: /Lanjut/i }));
+    // STATUS -> Lengkap
+    fireEvent.click(within(dialog).getByLabelText('Lengkap'));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Lanjut/i }));
+    // KETERANGAN + Advance Solver -> Tidak perlu
+    fireEvent.change(within(dialog).getByLabelText(/Masukkan keterangan tambahan/i), {
+      target: { value: 'Pelanggan puas VoIP jernih' },
+    });
+    fireEvent.click(
+      within(dialog).getByRole('checkbox', {
+        name: /Tidak perlu tindak lanjut Advance Solver/i,
+      }),
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: /Simpan Form Rating/i }));
+
+    await waitFor(() => {
+      expect(createSurveySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          customerName: 'Ibu Ratna MyICON',
+          idPermohonan: 'PRM-MY-100',
+          callOutcome: 'tersambung',
+          callStatus: 'completed',
+          formAnswers: expect.objectContaining({
+            kepuasanMyIcon: 'Puas',
+            puasKualitasSuaraVoip: 'Ya',
+            tindakLanjutAdvanceSolver: ['Tidak perlu tindak lanjut Advance Solver'],
+          }),
+        }),
+      );
+    });
+    agentRender.unmount();
+
+    // 3. Team Leader CX sees separate "Rating MyICON+ & VoIP" answers menu & Dashboard CX reflects satisfaction counts
+    renderAgentAt('/', tlUser);
+    expect(await screen.findByText(/Rating MyICON\+ & VoIP:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Pengguna VoIP:/i)).toBeInTheDocument();
+
+    const tlNav = screen.getByRole('complementary', {
+      name: /Navigasi Customer Experience/i,
+    });
+    fireEvent.click(within(tlNav).getByRole('link', { name: /Rating MyICON\+ & VoIP/i }));
+    expect(
+      await screen.findByRole('heading', { name: /Jawaban Rating MyICON\+ & VoIP/i }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText('Ibu Ratna MyICON')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Export Excel \(\.xlsx\)/i })).toBeInTheDocument();
+  });
 });

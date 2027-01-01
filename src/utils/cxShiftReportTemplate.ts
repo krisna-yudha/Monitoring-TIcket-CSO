@@ -45,6 +45,15 @@ export function createInitialOverridesFromReport(
   report: CxShiftReportData,
 ): CxShiftReportFormOverrides {
   const cfg = report.templateConfig;
+  const voipDailyOverrides: Record<string, { satisfied: number; unsatisfied: number }> = {};
+  for (const pt of report.dailyPoints) {
+    if ((pt.voipSatisfiedCount ?? 0) > 0 || (pt.voipUnsatisfiedCount ?? 0) > 0) {
+      voipDailyOverrides[pt.dateKey] = {
+        satisfied: pt.voipSatisfiedCount ?? 0,
+        unsatisfied: pt.voipUnsatisfiedCount ?? 0,
+      };
+    }
+  }
   return {
     teamLabel: cfg.teamLabel || 'Tim Customer Experience CC ICONNET',
     includeExistingSurvey: cfg.includeExistingSurvey,
@@ -54,12 +63,14 @@ export function createInitialOverridesFromReport(
     includeVoipDailySatisfaction: cfg.includeVoipDailySatisfaction,
     includeNotes: cfg.includeNotes,
     myIconContactedSource: cfg.myIconContactedSource,
-    voipDailySuccess: 0,
-    voipDailyTotal: 0,
+    voipDailySuccess: report.voipSurvey?.dailySuccess ?? 0,
+    voipDailyTotal: report.voipSurvey?.dailyTotal ?? 0,
     voipSinceDateLabel: cfg.voipSinceDateLabel || '13 November 2024',
-    voipCumulativeSuccess: cfg.voipCumulativeSuccess ?? 0,
-    voipCumulativeTotal: cfg.voipCumulativeTotal ?? 0,
-    voipDailyOverrides: {},
+    voipCumulativeSuccess:
+      (cfg.voipCumulativeSuccess ?? 0) + (report.voipSurvey?.cumulativeSuccess ?? 0),
+    voipCumulativeTotal:
+      (cfg.voipCumulativeTotal ?? 0) + (report.voipSurvey?.cumulativeTotal ?? 0),
+    voipDailyOverrides,
     officerCount: report.officerCount,
     notes: [...(cfg.defaultNotes ?? [])],
   };
@@ -147,14 +158,20 @@ export function buildCxShiftReportText(
         '',
         ...formatDailyLines(
           report.dailyPoints,
-          (pt) => overrides.voipDailyOverrides[pt.dateKey]?.satisfied ?? 0,
+          (pt) =>
+            overrides.voipDailyOverrides[pt.dateKey]?.satisfied ??
+            pt.voipSatisfiedCount ??
+            0,
         ),
         '',
         'Data pelanggan yang menyatakan tidak puas dengan kualitas suara (VoIP) :',
         '',
         ...formatDailyLines(
           report.dailyPoints,
-          (pt) => overrides.voipDailyOverrides[pt.dateKey]?.unsatisfied ?? 0,
+          (pt) =>
+            overrides.voipDailyOverrides[pt.dateKey]?.unsatisfied ??
+            pt.voipUnsatisfiedCount ??
+            0,
         ),
       ].join('\n'),
     );
@@ -201,8 +218,8 @@ export function buildShiftReportExportPayload(
       contactedCount,
       myIconSatisfiedCount: pt.myIconSatisfiedCount,
       myIconUnsatisfiedCount: pt.myIconUnsatisfiedCount,
-      voipSatisfiedCount: voipDay?.satisfied ?? 0,
-      voipUnsatisfiedCount: voipDay?.unsatisfied ?? 0,
+      voipSatisfiedCount: voipDay?.satisfied ?? pt.voipSatisfiedCount ?? 0,
+      voipUnsatisfiedCount: voipDay?.unsatisfied ?? pt.voipUnsatisfiedCount ?? 0,
     };
   });
 

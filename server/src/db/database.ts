@@ -350,6 +350,35 @@ export function createDatabaseHandle(config: ServerConfig): DatabaseHandle {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
 
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS cx_myicon_voip_surveys (
+        id VARCHAR(64) PRIMARY KEY,
+        agent_user_id VARCHAR(64) NOT NULL,
+        agent_name VARCHAR(120) NULL,
+        customer_name VARCHAR(180) NOT NULL,
+        customer_phone VARCHAR(80) NOT NULL,
+        id_pelanggan VARCHAR(120) NOT NULL,
+        id_permohonan VARCHAR(120) NOT NULL,
+        sbu VARCHAR(120) NOT NULL,
+        call_status ENUM('pending', 'callback', 'completed', 'disconnected') NOT NULL DEFAULT 'completed',
+        call_outcome VARCHAR(64) NULL,
+        myicon_satisfaction ENUM('puas', 'tidak_puas') NULL,
+        used_voip ENUM('ya', 'tidak') NULL,
+        voip_satisfaction ENUM('puas', 'tidak_puas') NULL,
+        status_kelengkapan VARCHAR(40) NULL,
+        agent_notes TEXT NULL,
+        callback_at VARCHAR(40) NULL,
+        form_answers_json LONGTEXT NOT NULL,
+        form_submitted_at VARCHAR(40) NOT NULL,
+        form_updated_at VARCHAR(40) NOT NULL,
+        form_updated_by_user_id VARCHAR(64) NULL,
+        created_at VARCHAR(40) NOT NULL,
+        updated_at VARCHAR(40) NOT NULL,
+        INDEX idx_cx_mv_agent_status (agent_user_id, call_status, form_submitted_at),
+        INDEX idx_cx_mv_created (created_at, form_submitted_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
     const [onDutyNoLogAgents] = await conn.query<
       Array<RowDataPacket & { id: string; name: string; username: string; updated_at: string }>
     >(

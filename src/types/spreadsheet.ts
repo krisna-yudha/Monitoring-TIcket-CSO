@@ -267,6 +267,9 @@ export interface CxMyIconDailyPoint {
   cumulativeConnected: number;
   myIconSatisfied?: number;
   myIconUnsatisfied?: number;
+  voipSatisfied?: number;
+  voipUnsatisfied?: number;
+  ratingSurveyConnected?: number;
 }
 
 export interface CxMyIconTrendSummary {
@@ -275,6 +278,10 @@ export interface CxMyIconTrendSummary {
   totalCallConnected?: number;
   totalSatisfied?: number;
   totalUnsatisfied?: number;
+  voipTotalRespondensi?: number;
+  voipSatisfiedTotal?: number;
+  voipUnsatisfiedTotal?: number;
+  ratingSurveyTotal?: number;
   currentAccumulation: number;
   points: CxMyIconDailyPoint[];
 }
@@ -544,6 +551,8 @@ export interface CxShiftReportDailyPoint {
   myIconUserCount: number;
   myIconSatisfiedCount: number;
   myIconUnsatisfiedCount: number;
+  voipSatisfiedCount?: number;
+  voipUnsatisfiedCount?: number;
 }
 
 export interface CxShiftReportData {
@@ -563,9 +572,92 @@ export interface CxShiftReportData {
     totalSuccess: number;
     totalRespondensi: number;
   };
+  voipSurvey?: {
+    dailySuccess: number;
+    dailyTotal: number;
+    cumulativeSuccess: number;
+    cumulativeTotal: number;
+  };
   officerCount: number;
   officerNames: string[];
   dailyPoints: CxShiftReportDailyPoint[];
   templateConfig: CxShiftReportTemplateConfig;
+}
+
+export type CxMyIconVoipSatisfactionStatus = 'puas' | 'tidak_puas';
+
+export interface CxMyIconVoipFormAnswers {
+  formVersion?: 'myicon_voip_v1';
+  cutOffFromSection?: string;
+  namaOnlineCso?: string;
+  namaPelanggan?: string;
+  noTelepon?: string;
+  idPelanggan?: string;
+  idPermohonan?: string;
+  sbu?: string;
+  berhasilTerhubung?: 'Ya' | 'Tidak';
+  greetingStatus?: 'Benar' | 'Salah';
+  bersediaSurvei?: 'Bersedia' | 'Tidak bersedia' | 'Call terputus';
+  bersediaDihubungiLain?: 'Ya' | 'Tidak' | 'Call terputus';
+  waktuDihubungi?: string;
+  kepuasanMyIcon?: 'Puas' | 'Tidak puas' | 'Call terputus';
+  kendalaMyIconTidakPuas?: 'Ya' | 'Tidak' | 'Call terputus';
+  jenisSmartphone?: 'Android' | 'IOS' | 'Call terputus';
+  fiturBermanfaatMyIcon?: string;
+  fiturBermanfaatMyIconLainnya?: string;
+  pernahGunakanVoip?: 'Ya' | 'Tidak' | 'Call terputus';
+  frekuensiVoip?:
+    | 'Setiap Hari'
+    | 'Sering (>= 3 kali/minggu)'
+    | 'Jarang (< 3 kali/minggu)'
+    | 'Call terputus';
+  puasKualitasSuaraVoip?: 'Ya' | 'Tidak' | 'Call terputus';
+  voipHematBiaya?: 'Ya' | 'Tidak' | 'Call terputus';
+  kendalaVoip?: 'Ya' | 'Tidak' | 'Call terputus';
+  detailKendala?: string;
+  saranVoip?: string;
+  saranMyIcon?: string;
+  statusKelengkapan?: 'Lengkap' | 'Tidak lengkap';
+  keteranganTambahan?: string;
+  tindakLanjutAdvanceSolver?: string[];
+}
+
+export interface CxMyIconVoipSurveyRecord {
+  id: string;
+  agentUserId: string;
+  agentName: string | null;
+  customerName: string;
+  customerPhone: string;
+  idPelanggan: string;
+  idPermohonan: string;
+  sbu: string;
+  callStatus: CxCallStatus;
+  callOutcome: CxCallOutcome | null;
+  myIconSatisfaction: CxMyIconVoipSatisfactionStatus | null;
+  usedVoip: 'ya' | 'tidak' | null;
+  voipSatisfaction: CxMyIconVoipSatisfactionStatus | null;
+  statusKelengkapan: 'Lengkap' | 'Tidak lengkap' | null;
+  agentNotes: string | null;
+  callbackAt: string | null;
+  formAnswers: CxMyIconVoipFormAnswers;
+  formSubmittedAt: string;
+  formUpdatedAt: string;
+  formUpdatedByUserId: string | null;
+  formUpdatedByName?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CxMyIconVoipSurveyStats {
+  total: number;
+  completed: number;
+  callback: number;
+  disconnected: number;
+  connected: number;
+  puasMyIcon: number;
+  tidakPuasMyIcon: number;
+  voipUsed: number;
+  voipPuas: number;
+  voipTidakPuas: number;
 }
 

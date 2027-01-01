@@ -1178,6 +1178,30 @@ export function CxMyIconSatisfactionChart({
             Terhubung: <strong className="text-primary">{formatNumber(totalConnected)}</strong>{' '}
             • Puas MyICON+: <strong className="text-rose-600">{formatNumber(totalSatisfied)}</strong>{' '}
             • Tidak Puas MyICON+: <strong className="text-amber-600">{formatNumber(totalUnsatisfied)}</strong>
+            {(trend.ratingSurveyTotal ?? 0) > 0 || (trend.voipTotalRespondensi ?? 0) > 0 ? (
+              <>
+                {' • '}
+                <span>
+                  Rating MyICON+ &amp; VoIP:{' '}
+                  <strong className="text-text-primary">
+                    {formatNumber(trend.ratingSurveyTotal ?? 0)}
+                  </strong>{' '}
+                  call (Pengguna VoIP:{' '}
+                  <strong className="text-blue-700">
+                    {formatNumber(trend.voipTotalRespondensi ?? 0)}
+                  </strong>{' '}
+                  • Puas:{' '}
+                  <strong className="text-emerald-700">
+                    {formatNumber(trend.voipSatisfiedTotal ?? 0)}
+                  </strong>
+                  {' • '}Tidak Puas:{' '}
+                  <strong className="text-rose-700">
+                    {formatNumber(trend.voipUnsatisfiedTotal ?? 0)}
+                  </strong>
+                  )
+                </span>
+              </>
+            ) : null}
           </p>
         </div>
 

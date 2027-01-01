@@ -6,6 +6,7 @@ import type {
   CxEliminationConfig,
   CxEliminationFilterRule,
   CxMyIconContactedMetricSource,
+  CxMyIconVoipSurveyRecord,
   CxSbuTargetConfig,
   CxTicketRecord,
   SpreadsheetColumn,
@@ -1211,6 +1212,128 @@ export function buildCxResultsCsv(
 ): string {
   const mode = resolveExportMode(tickets, options);
   const { headers, rows } = buildExportMatrix(tickets, extraColumns, mode);
+  const csv = Papa.unparse({
+    fields: headers.map((h) => sanitizeSpreadsheetFormulaValue(h)),
+    data: rows,
+  });
+  return `\uFEFF${csv}`;
+}
+
+const MYICON_VOIP_GFORM_HEADERS = [
+  'Timestamp',
+  'Nama Online CSO',
+  'Nama Pelanggan',
+  'No telepon',
+  'ID Pelanggan',
+  'ID Permohonan',
+  'SBU',
+  'Apakah berhasil terhubung ?',
+  'Greeting',
+  'Kesediaan mengikuti survei',
+  'Apakah dapat dihubungi di jam lain?',
+  'Waktu dihubungi',
+  'Kepuasan aplikasi MyICON+',
+  'Kendala aplikasi MyICON+ (jika tidak puas)',
+  'Jenis smartphone',
+  'Fitur bermanfaat MyICON+',
+  'Pernah menggunakan VoIP MyICON+',
+  'Frekuensi penggunaan VoIP',
+  'Puas kualitas suara VoIP',
+  'VoIP lebih hemat biaya',
+  'Pernah mengalami kendala VoIP',
+  'Detail kendala yang pernah dialami',
+  'Saran VoIP',
+  'Saran terhadap MyICON+',
+  'Apakah survei ini lengkap?',
+  'Keterangan tambahan',
+  'Tindak lanjut Advance Solver',
+  'Status Call',
+  'Penyebab Tidak Terhubung',
+  'Jadwal Callback',
+  'Agen Pelaksana',
+] as const;
+
+const CALL_STATUS_ID_LABELS: Record<string, string> = {
+  pending: 'Pending',
+  callback: 'Callback',
+  completed: 'Selesai',
+  disconnected: 'Tidak Terhubung',
+};
+
+const CALL_OUTCOME_ID_LABELS: Record<string, string> = {
+  tersambung: 'Tersambung',
+  tidak_diangkat: 'Tidak Diangkat',
+  sibuk: 'Sibuk',
+  nomor_salah: 'Nomor Salah / Tidak Aktif',
+  minta_callback: 'Minta Callback',
+};
+
+function buildMyIconVoipExportMatrix(surveys: CxMyIconVoipSurveyRecord[]): {
+  headers: string[];
+  rows: string[][];
+} {
+  const headers = [...MYICON_VOIP_GFORM_HEADERS];
+  const rows = surveys.map((s) => {
+    const a = s.formAnswers ?? {};
+    const featureLabel =
+      a.fiturBermanfaatMyIcon === 'Yang lain:' && a.fiturBermanfaatMyIconLainnya?.trim()
+        ? `Yang lain: ${a.fiturBermanfaatMyIconLainnya.trim()}`
+        : (a.fiturBermanfaatMyIcon ?? '');
+    const values = [
+      s.formUpdatedAt || s.formSubmittedAt || '',
+      a.namaOnlineCso || s.agentName || '',
+      a.namaPelanggan || s.customerName || '',
+      a.noTelepon || s.customerPhone || '',
+      a.idPelanggan || s.idPelanggan || '',
+      a.idPermohonan || s.idPermohonan || '',
+      a.sbu || s.sbu || '',
+      a.berhasilTerhubung ?? (s.callOutcome === 'tersambung' ? 'Ya' : 'Tidak'),
+      a.greetingStatus ?? '',
+      a.bersediaSurvei ?? '',
+      a.bersediaDihubungiLain ?? '',
+      a.waktuDihubungi ?? '',
+      a.kepuasanMyIcon ?? '',
+      a.kendalaMyIconTidakPuas ?? '',
+      a.jenisSmartphone ?? '',
+      featureLabel,
+      a.pernahGunakanVoip ?? '',
+      a.frekuensiVoip ?? '',
+      a.puasKualitasSuaraVoip ?? '',
+      a.voipHematBiaya ?? '',
+      a.kendalaVoip ?? '',
+      a.detailKendala ?? '',
+      a.saranVoip ?? '',
+      a.saranMyIcon ?? '',
+      a.statusKelengkapan ?? s.statusKelengkapan ?? '',
+      a.keteranganTambahan ?? s.agentNotes ?? '',
+      (a.tindakLanjutAdvanceSolver ?? []).join('; '),
+      CALL_STATUS_ID_LABELS[s.callStatus] ?? s.callStatus,
+      s.callOutcome && s.callOutcome !== 'tersambung'
+        ? (CALL_OUTCOME_ID_LABELS[s.callOutcome] ?? s.callOutcome)
+        : '',
+      s.callbackAt ?? '',
+      s.agentName ?? '',
+    ];
+    return values.map((v) => sanitizeSpreadsheetFormulaValue(v));
+  });
+  return { headers, rows };
+}
+
+export async function buildMyIconVoipSurveyWorkbook(
+  surveys: CxMyIconVoipSurveyRecord[],
+): Promise<Buffer> {
+  const workbook = new ExcelJS.Workbook();
+  appendMatrixWorksheet(
+    workbook,
+    'Rating MyICON+ & VoIP',
+    buildMyIconVoipExportMatrix(surveys),
+  );
+  const arrayBuffer = await workbook.xlsx.writeBuffer();
+  return Buffer.from(arrayBuffer);
+}
+
+export function buildMyIconVoipSurveyCsv(surveys: CxMyIconVoipSurveyRecord[]): string {
+  const { headers, rows } = buildMyIconVoipExportMatrix(surveys);
   const csv = Papa.unparse({
     fields: headers.map((h) => sanitizeSpreadsheetFormulaValue(h)),
     data: rows,

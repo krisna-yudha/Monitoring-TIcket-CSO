@@ -4,6 +4,7 @@ import type {
   CxGangguanFormAnswers,
   CxMyIconDailyPoint,
   CxMyIconTrendSummary,
+  CxMyIconVoipSurveyRecord,
   CxSbuTargetConfig,
   CxServiceType,
   CxTicketRecord,
@@ -186,8 +187,22 @@ export type AnalyticsTicketInput = Pick<
   | 'updatedAt'
 >;
 
+export type AnalyticsMyIconVoipInput = Pick<
+  CxMyIconVoipSurveyRecord,
+  | 'callStatus'
+  | 'callOutcome'
+  | 'myIconSatisfaction'
+  | 'usedVoip'
+  | 'voipSatisfaction'
+  | 'formAnswers'
+  | 'formSubmittedAt'
+  | 'formUpdatedAt'
+  | 'createdAt'
+>;
+
 export function computeCxSbuAndMyIconAnalytics(params: {
   tickets: AnalyticsTicketInput[];
+  myIconVoipSurveys?: AnalyticsMyIconVoipInput[];
   columnsByBatchId: Map<string, SpreadsheetColumn[]>;
   targetConfig?: CxSbuTargetConfig;
   dateFrom?: string;
@@ -231,6 +246,13 @@ export function computeCxSbuAndMyIconAnalytics(params: {
   const callConnectedByDate = new Map<string, number>();
   const myIconSatisfiedByDate = new Map<string, number>();
   const myIconUnsatisfiedByDate = new Map<string, number>();
+  const voipSatisfiedByDate = new Map<string, number>();
+  const voipUnsatisfiedByDate = new Map<string, number>();
+  const ratingSurveyConnectedByDate = new Map<string, number>();
+  let ratingSurveyTotal = 0;
+  let voipTotalRespondensi = 0;
+  let voipSatisfiedTotal = 0;
+  let voipUnsatisfiedTotal = 0;
 
   for (const ticket of params.tickets) {
     if (ticket.isEliminated) continue;
@@ -287,6 +309,50 @@ export function computeCxSbuAndMyIconAnalytics(params: {
       bump(gangCounts, sbu, isSuccess);
     }
     bump(combinedCounts, sbu, isSuccess);
+  }
+
+  // 3. Standalone Call Ratting MyICON+ dan VoIP surveys:
+  // Feed connected customer calls, MyICON+ satisfaction ("Puas" / "Tidak puas"),
+  // and VoIP satisfaction into Dashboard CX charts without touching Gangguan/Aktivasi SBU counts.
+  for (const survey of params.myIconVoipSurveys ?? []) {
+    const isConnectedSurvey =
+      survey.callOutcome === 'tersambung' ||
+      survey.formAnswers?.berhasilTerhubung === 'Ya';
+    if (
+      !isConnectedSurvey ||
+      survey.callStatus === 'pending' ||
+      survey.callStatus === 'disconnected'
+    ) {
+      continue;
+    }
+
+    const surveyTs = survey.formUpdatedAt || survey.formSubmittedAt || survey.createdAt;
+    const dateKey = surveyTs ? formatWibDateKey(surveyTs) : null;
+    if (!dateKey) continue;
+
+    callConnectedByDate.set(dateKey, (callConnectedByDate.get(dateKey) ?? 0) + 1);
+    ratingSurveyConnectedByDate.set(
+      dateKey,
+      (ratingSurveyConnectedByDate.get(dateKey) ?? 0) + 1,
+    );
+    ratingSurveyTotal += 1;
+
+    if (survey.myIconSatisfaction === 'puas') {
+      myIconSatisfiedByDate.set(dateKey, (myIconSatisfiedByDate.get(dateKey) ?? 0) + 1);
+    } else if (survey.myIconSatisfaction === 'tidak_puas') {
+      myIconUnsatisfiedByDate.set(dateKey, (myIconUnsatisfiedByDate.get(dateKey) ?? 0) + 1);
+    }
+
+    if (survey.usedVoip === 'ya') {
+      voipTotalRespondensi += 1;
+      if (survey.voipSatisfaction === 'puas') {
+        voipSatisfiedByDate.set(dateKey, (voipSatisfiedByDate.get(dateKey) ?? 0) + 1);
+        voipSatisfiedTotal += 1;
+      } else if (survey.voipSatisfaction === 'tidak_puas') {
+        voipUnsatisfiedByDate.set(dateKey, (voipUnsatisfiedByDate.get(dateKey) ?? 0) + 1);
+        voipUnsatisfiedTotal += 1;
+      }
+    }
   }
 
   // Build continuous daily trend series (min 7 days ending today WIB or latest activity date)
@@ -346,6 +412,9 @@ export function computeCxSbuAndMyIconAnalytics(params: {
     const dailyMyIcon = myIconByDate.get(cursor) ?? 0;
     const dailySatisfied = myIconSatisfiedByDate.get(cursor) ?? 0;
     const dailyUnsatisfied = myIconUnsatisfiedByDate.get(cursor) ?? 0;
+    const dailyVoipSatisfied = voipSatisfiedByDate.get(cursor) ?? 0;
+    const dailyVoipUnsatisfied = voipUnsatisfiedByDate.get(cursor) ?? 0;
+    const dailyRatingConnected = ratingSurveyConnectedByDate.get(cursor) ?? 0;
     runningCumulative += dailyMyIcon;
     points.push({
       dateKey: cursor,
@@ -355,6 +424,9 @@ export function computeCxSbuAndMyIconAnalytics(params: {
       cumulativeConnected: runningCumulative,
       myIconSatisfied: dailySatisfied,
       myIconUnsatisfied: dailyUnsatisfied,
+      voipSatisfied: dailyVoipSatisfied,
+      voipUnsatisfied: dailyVoipUnsatisfied,
+      ratingSurveyConnected: dailyRatingConnected,
     });
     cursor = shiftDateKey(cursor, 1);
   }
@@ -372,6 +444,10 @@ export function computeCxSbuAndMyIconAnalytics(params: {
       totalCallConnected,
       totalSatisfied,
       totalUnsatisfied,
+      voipTotalRespondensi,
+      voipSatisfiedTotal,
+      voipUnsatisfiedTotal,
+      ratingSurveyTotal,
       currentAccumulation: targetConfig.myIconBaselineConnected + totalNewConnected,
       points,
     },

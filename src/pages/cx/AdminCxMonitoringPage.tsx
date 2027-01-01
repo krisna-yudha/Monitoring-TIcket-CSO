@@ -1,11 +1,14 @@
 import { useState } from 'react';
-import { BarChart3, ClipboardList, Clock } from 'lucide-react';
+import { BarChart3, ClipboardList, Clock, Smartphone } from 'lucide-react';
 import { CxAgentActivityLogsPanel } from '../../components/cx/CxAgentActivityLogsPanel';
 import { CxOverviewPanel } from '../../components/cx/CxOverviewPanel';
+import { CxMyIconVoipResultsPage } from './CxMyIconVoipResultsPage';
 import { CxResultsPage } from './CxResultsPage';
 
 export function AdminCxMonitoringPage() {
-  const [activeTab, setActiveTab] = useState<'overview' | 'results' | 'activity_logs'>('overview');
+  const [activeTab, setActiveTab] = useState<
+    'overview' | 'results' | 'rating_myicon' | 'activity_logs'
+  >('overview');
 
   return (
     <div className="space-y-4">
@@ -45,6 +48,20 @@ export function AdminCxMonitoringPage() {
         <button
           type="button"
           role="tab"
+          aria-selected={activeTab === 'rating_myicon'}
+          onClick={() => setActiveTab('rating_myicon')}
+          className={`inline-flex min-h-9.5 items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
+            activeTab === 'rating_myicon'
+              ? 'bg-primary text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-text-primary'
+          }`}
+        >
+          <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>Rating MyICON+ &amp; VoIP</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={activeTab === 'activity_logs'}
           onClick={() => setActiveTab('activity_logs')}
           className={`inline-flex min-h-9.5 items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
@@ -62,6 +79,8 @@ export function AdminCxMonitoringPage() {
         <CxOverviewPanel allowToggleAgentDuty={true} />
       ) : activeTab === 'results' ? (
         <CxResultsPage />
+      ) : activeTab === 'rating_myicon' ? (
+        <CxMyIconVoipResultsPage />
       ) : (
         <CxAgentActivityLogsPanel />
       )}

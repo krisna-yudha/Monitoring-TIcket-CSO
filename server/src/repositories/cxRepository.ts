@@ -36,6 +36,10 @@ import type {
   CxEliminationConfig,
   CxEliminationPreset,
   CxGangguanFormAnswers,
+  CxMyIconVoipFormAnswers,
+  CxMyIconVoipSatisfactionStatus,
+  CxMyIconVoipSurveyRecord,
+  CxMyIconVoipSurveyStats,
   CxReassignMode,
   CxSbuTargetConfig,
   CxServiceType,
@@ -1997,6 +2001,18 @@ export class CxRepository {
         ? `WHERE is_eliminated = 0 AND ${clauses.join(' AND ')}`
         : 'WHERE is_eliminated = 0';
 
+    const mvClauses: string[] = [];
+    const mvParams: unknown[] = [];
+    if (filters?.dateFrom) {
+      mvClauses.push('COALESCE(form_submitted_at, created_at) >= ?');
+      mvParams.push(parseWibDateBound(filters.dateFrom, 'start'));
+    }
+    if (filters?.dateTo) {
+      mvClauses.push('COALESCE(form_submitted_at, created_at) <= ?');
+      mvParams.push(parseWibDateBound(filters.dateTo, 'end'));
+    }
+    const mvWhereSql = mvClauses.length > 0 ? `WHERE ${mvClauses.join(' AND ')}` : '';
+
     const [aggRows] = await this.pool.query<Array<RowDataPacket & Record<string, unknown>>>(
       `SELECT
         COUNT(*) AS total_uploaded,
@@ -2023,7 +2039,7 @@ export class CxRepository {
       params,
     );
 
-    const [agents, targetConfig, [eligibleTicketRows], [batchColRows]] = await Promise.all([
+    const [agents, targetConfig, [eligibleTicketRows], [batchColRows], [mvSurveyRows]] = await Promise.all([
       this.listAgentStatuses(filters),
       this.getSbuTargetConfig(),
       this.pool.query<
@@ -2054,6 +2070,30 @@ export class CxRepository {
       this.pool.query<Array<RowDataPacket & { id: string; columns_json: string }>>(
         'SELECT id, columns_json FROM cx_batches',
       ),
+      filters?.batchId
+        ? Promise.resolve([[] as Array<RowDataPacket>])
+        : this.pool.query<
+            Array<
+              RowDataPacket & {
+                call_status: CxCallStatus;
+                call_outcome: CxCallOutcome | null;
+                myicon_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+                used_voip: 'ya' | 'tidak' | null;
+                voip_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+                form_answers_json: string | null;
+                form_submitted_at: string;
+                form_updated_at: string;
+                created_at: string;
+              }
+            >
+          >(
+            `SELECT call_status, call_outcome, myicon_satisfaction, used_voip,
+                    voip_satisfaction, form_answers_json, form_submitted_at,
+                    form_updated_at, created_at
+             FROM cx_myicon_voip_surveys
+             ${mvWhereSql}`,
+            mvParams,
+          ),
     ]);
 
     const columnsByBatchId = new Map<string, SpreadsheetColumn[]>();
@@ -2075,6 +2115,29 @@ export class CxRepository {
         formSubmittedAt: r.form_submitted_at,
         formUpdatedAt: r.form_updated_at,
         updatedAt: r.updated_at,
+      })),
+      myIconVoipSurveys: (mvSurveyRows as Array<
+        RowDataPacket & {
+          call_status: CxCallStatus;
+          call_outcome: CxCallOutcome | null;
+          myicon_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+          used_voip: 'ya' | 'tidak' | null;
+          voip_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+          form_answers_json: string | null;
+          form_submitted_at: string;
+          form_updated_at: string;
+          created_at: string;
+        }
+      >).map((r) => ({
+        callStatus: r.call_status,
+        callOutcome: r.call_outcome,
+        myIconSatisfaction: r.myicon_satisfaction,
+        usedVoip: r.used_voip,
+        voipSatisfaction: r.voip_satisfaction,
+        formAnswers: safeJsonParse<CxMyIconVoipFormAnswers>(r.form_answers_json ?? null, {}),
+        formSubmittedAt: r.form_submitted_at,
+        formUpdatedAt: r.form_updated_at,
+        createdAt: r.created_at,
       })),
       columnsByBatchId,
       targetConfig,
@@ -2381,7 +2444,15 @@ export class CxRepository {
       ticketParams.push(filters.targetAgentId);
     }
 
-    const [[ticketRows], [agentRows], [logRows], templateConfig] = await Promise.all([
+    const mvClauses: string[] = [];
+    const mvParams: unknown[] = [];
+    if (filters?.scope === 'agent' && filters.targetAgentId) {
+      mvClauses.push('agent_user_id = ?');
+      mvParams.push(filters.targetAgentId);
+    }
+    const mvWhereSql = mvClauses.length > 0 ? `WHERE ${mvClauses.join(' AND ')}` : '';
+
+    const [[ticketRows], [mvSurveyRows], [agentRows], [logRows], templateConfig] = await Promise.all([
       this.pool.query<
         Array<
           RowDataPacket & {
@@ -2410,6 +2481,32 @@ export class CxRepository {
          WHERE ${ticketClauses.join(' AND ')}`,
         ticketParams,
       ),
+      filters?.batchId
+        ? Promise.resolve([[] as Array<RowDataPacket>])
+        : this.pool.query<
+            Array<
+              RowDataPacket & {
+                agent_user_id: string;
+                call_status: CxCallStatus;
+                call_outcome: CxCallOutcome | null;
+                myicon_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+                used_voip: 'ya' | 'tidak' | null;
+                voip_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+                status_kelengkapan: 'Lengkap' | 'Tidak lengkap' | null;
+                form_answers_json: string | null;
+                form_submitted_at: string;
+                form_updated_at: string;
+                created_at: string;
+              }
+            >
+          >(
+            `SELECT agent_user_id, call_status, call_outcome, myicon_satisfaction,
+                    used_voip, voip_satisfaction, status_kelengkapan,
+                    form_answers_json, form_submitted_at, form_updated_at, created_at
+             FROM cx_myicon_voip_surveys
+             ${mvWhereSql}`,
+            mvParams,
+          ),
       this.pool.query<
         Array<
           RowDataPacket & {
@@ -2460,6 +2557,33 @@ export class CxRepository {
         formUpdatedAt: r.form_updated_at,
         updatedAt: r.updated_at,
       })),
+      myIconVoipSurveys: (mvSurveyRows as Array<
+        RowDataPacket & {
+          agent_user_id: string;
+          call_status: CxCallStatus;
+          call_outcome: CxCallOutcome | null;
+          myicon_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+          used_voip: 'ya' | 'tidak' | null;
+          voip_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+          status_kelengkapan: 'Lengkap' | 'Tidak lengkap' | null;
+          form_answers_json: string | null;
+          form_submitted_at: string;
+          form_updated_at: string;
+          created_at: string;
+        }
+      >).map((r) => ({
+        agentUserId: r.agent_user_id,
+        callStatus: r.call_status,
+        callOutcome: r.call_outcome,
+        myIconSatisfaction: r.myicon_satisfaction,
+        usedVoip: r.used_voip,
+        voipSatisfaction: r.voip_satisfaction,
+        statusKelengkapan: r.status_kelengkapan,
+        formAnswers: safeJsonParse<CxMyIconVoipFormAnswers>(r.form_answers_json ?? null, {}),
+        formSubmittedAt: r.form_submitted_at,
+        formUpdatedAt: r.form_updated_at,
+        createdAt: r.created_at,
+      })),
       agents: agentRows.map((a) => ({
         id: a.id,
         name: a.name,
@@ -2482,5 +2606,592 @@ export class CxRepository {
       batchId: filters?.batchId,
       now,
     });
+  }
+
+  private deriveMyIconVoipDbFields(
+    callOutcome: CxCallOutcome,
+    formAnswers: CxMyIconVoipFormAnswers,
+  ): {
+    myiconSatisfaction: CxMyIconVoipSatisfactionStatus | null;
+    usedVoip: 'ya' | 'tidak' | null;
+    voipSatisfaction: CxMyIconVoipSatisfactionStatus | null;
+    statusKelengkapan: 'Lengkap' | 'Tidak lengkap' | null;
+  } {
+    const isConnected = callOutcome === 'tersambung' && formAnswers.berhasilTerhubung !== 'Tidak';
+    const myiconSatisfaction: CxMyIconVoipSatisfactionStatus | null =
+      isConnected && formAnswers.kepuasanMyIcon === 'Puas'
+        ? 'puas'
+        : isConnected && formAnswers.kepuasanMyIcon === 'Tidak puas'
+          ? 'tidak_puas'
+          : null;
+    const usedVoip: 'ya' | 'tidak' | null =
+      isConnected && formAnswers.pernahGunakanVoip === 'Ya'
+        ? 'ya'
+        : isConnected && formAnswers.pernahGunakanVoip === 'Tidak'
+          ? 'tidak'
+          : null;
+    const voipSatisfaction: CxMyIconVoipSatisfactionStatus | null =
+      usedVoip === 'ya' && formAnswers.puasKualitasSuaraVoip === 'Ya'
+        ? 'puas'
+        : usedVoip === 'ya' && formAnswers.puasKualitasSuaraVoip === 'Tidak'
+          ? 'tidak_puas'
+          : null;
+    const statusKelengkapan =
+      formAnswers.statusKelengkapan === 'Lengkap' ||
+      formAnswers.statusKelengkapan === 'Tidak lengkap'
+        ? formAnswers.statusKelengkapan
+        : null;
+    return {
+      myiconSatisfaction,
+      usedVoip,
+      voipSatisfaction,
+      statusKelengkapan,
+    };
+  }
+
+  private mapMyIconVoipSurveyRow(
+    r: RowDataPacket & {
+      id: string;
+      agent_user_id: string;
+      agent_name: string | null;
+      joined_agent_name?: string | null;
+      customer_name: string;
+      customer_phone: string;
+      id_pelanggan: string;
+      id_permohonan: string;
+      sbu: string;
+      call_status: CxCallStatus;
+      call_outcome: CxCallOutcome | null;
+      myicon_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+      used_voip: 'ya' | 'tidak' | null;
+      voip_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+      status_kelengkapan: 'Lengkap' | 'Tidak lengkap' | null;
+      agent_notes: string | null;
+      callback_at: string | null;
+      form_answers_json: string;
+      form_submitted_at: string;
+      form_updated_at: string;
+      form_updated_by_user_id: string | null;
+      form_updated_by_name?: string | null;
+      created_at: string;
+      updated_at: string;
+    },
+  ): CxMyIconVoipSurveyRecord {
+    return {
+      id: r.id,
+      agentUserId: r.agent_user_id,
+      agentName: r.joined_agent_name || r.agent_name || null,
+      customerName: r.customer_name,
+      customerPhone: r.customer_phone,
+      idPelanggan: r.id_pelanggan,
+      idPermohonan: r.id_permohonan,
+      sbu: r.sbu,
+      callStatus: r.call_status,
+      callOutcome: r.call_outcome,
+      myIconSatisfaction: r.myicon_satisfaction,
+      usedVoip: r.used_voip,
+      voipSatisfaction: r.voip_satisfaction,
+      statusKelengkapan: r.status_kelengkapan,
+      agentNotes: r.agent_notes,
+      callbackAt: r.callback_at,
+      formAnswers: safeJsonParse<CxMyIconVoipFormAnswers>(r.form_answers_json, {}),
+      formSubmittedAt: r.form_submitted_at,
+      formUpdatedAt: r.form_updated_at,
+      formUpdatedByUserId: r.form_updated_by_user_id,
+      formUpdatedByName: r.form_updated_by_name ?? null,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  async getMyIconVoipSurveyById(id: string): Promise<CxMyIconVoipSurveyRecord | null> {
+    const [rows] = await this.pool.query<
+      Array<
+        RowDataPacket & {
+          id: string;
+          agent_user_id: string;
+          agent_name: string | null;
+          joined_agent_name: string | null;
+          customer_name: string;
+          customer_phone: string;
+          id_pelanggan: string;
+          id_permohonan: string;
+          sbu: string;
+          call_status: CxCallStatus;
+          call_outcome: CxCallOutcome | null;
+          myicon_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+          used_voip: 'ya' | 'tidak' | null;
+          voip_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+          status_kelengkapan: 'Lengkap' | 'Tidak lengkap' | null;
+          agent_notes: string | null;
+          callback_at: string | null;
+          form_answers_json: string;
+          form_submitted_at: string;
+          form_updated_at: string;
+          form_updated_by_user_id: string | null;
+          form_updated_by_name: string | null;
+          created_at: string;
+          updated_at: string;
+        }
+      >
+    >(
+      `SELECT mv.*,
+              u.name AS joined_agent_name,
+              updater.name AS form_updated_by_name
+       FROM cx_myicon_voip_surveys mv
+       LEFT JOIN users u ON u.id = mv.agent_user_id
+       LEFT JOIN users updater ON updater.id = mv.form_updated_by_user_id
+       WHERE mv.id = ?
+       LIMIT 1`,
+      [id],
+    );
+    const row = rows[0];
+    return row ? this.mapMyIconVoipSurveyRow(row) : null;
+  }
+
+  async createMyIconVoipSurvey(
+    payload: {
+      customerName: string;
+      customerPhone: string;
+      idPelanggan: string;
+      idPermohonan: string;
+      sbu: string;
+      callStatus?: CxCallStatus;
+      callOutcome: CxCallOutcome;
+      agentNotes?: string | null;
+      callbackAt?: string | null;
+      formAnswers: CxMyIconVoipFormAnswers;
+    },
+    actor: { userId: string; userName?: string | null; role: UserRole },
+  ): Promise<CxMyIconVoipSurveyRecord> {
+    const id = `cxmv_${crypto.randomBytes(6).toString('hex')}`;
+    const now = new Date().toISOString();
+    const callStatus: CxCallStatus =
+      payload.callStatus ??
+      (payload.callOutcome === 'tersambung'
+        ? 'completed'
+        : payload.callOutcome === 'minta_callback'
+          ? 'callback'
+          : 'disconnected');
+    const derived = this.deriveMyIconVoipDbFields(payload.callOutcome, payload.formAnswers);
+    const agentName =
+      actor.userName?.trim() || payload.formAnswers.namaOnlineCso?.trim() || null;
+
+    await this.pool.query(
+      `INSERT INTO cx_myicon_voip_surveys (
+        id, agent_user_id, agent_name, customer_name, customer_phone,
+        id_pelanggan, id_permohonan, sbu, call_status, call_outcome,
+        myicon_satisfaction, used_voip, voip_satisfaction, status_kelengkapan,
+        agent_notes, callback_at, form_answers_json, form_submitted_at,
+        form_updated_at, form_updated_by_user_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        actor.userId,
+        agentName,
+        payload.customerName.trim(),
+        payload.customerPhone.trim(),
+        payload.idPelanggan.trim(),
+        payload.idPermohonan.trim(),
+        payload.sbu.trim(),
+        callStatus,
+        payload.callOutcome,
+        derived.myiconSatisfaction,
+        derived.usedVoip,
+        derived.voipSatisfaction,
+        derived.statusKelengkapan,
+        payload.agentNotes?.trim() || null,
+        callStatus === 'callback' ? payload.callbackAt?.trim() || null : null,
+        JSON.stringify(payload.formAnswers ?? {}),
+        now,
+        now,
+        actor.userId,
+        now,
+        now,
+      ],
+    );
+
+    const created = await this.getMyIconVoipSurveyById(id);
+    if (!created) {
+      throw new Error('Gagal membaca kembali data Rating MyICON+ & VoIP setelah simpan.');
+    }
+    return created;
+  }
+
+  async updateMyIconVoipSurvey(
+    surveyId: string,
+    payload: {
+      customerName: string;
+      customerPhone: string;
+      idPelanggan: string;
+      idPermohonan: string;
+      sbu: string;
+      callStatus?: CxCallStatus;
+      callOutcome: CxCallOutcome;
+      agentNotes?: string | null;
+      callbackAt?: string | null;
+      formAnswers: CxMyIconVoipFormAnswers;
+    },
+    actor: { userId: string; role: UserRole },
+  ): Promise<CxMyIconVoipSurveyRecord> {
+    const existing = await this.getMyIconVoipSurveyById(surveyId);
+    if (!existing) {
+      throw new CxRepositoryError(404, 'SURVEY_NOT_FOUND', 'Data Rating MyICON+ & VoIP tidak ditemukan.');
+    }
+    if (
+      actor.role !== 'admin' &&
+      actor.role !== 'team_leader' &&
+      existing.agentUserId !== actor.userId
+    ) {
+      throw new CxRepositoryError(
+        403,
+        'NOT_SURVEY_OWNER',
+        'Hanya Agent CX pemilik data, Team Leader CX, atau Admin yang dapat mengubah pengisian ini.',
+      );
+    }
+
+    const now = new Date().toISOString();
+    const callStatus: CxCallStatus =
+      payload.callStatus ??
+      (payload.callOutcome === 'tersambung'
+        ? 'completed'
+        : payload.callOutcome === 'minta_callback'
+          ? 'callback'
+          : 'disconnected');
+    const derived = this.deriveMyIconVoipDbFields(payload.callOutcome, payload.formAnswers);
+
+    await this.pool.query(
+      `UPDATE cx_myicon_voip_surveys
+       SET customer_name = ?,
+           customer_phone = ?,
+           id_pelanggan = ?,
+           id_permohonan = ?,
+           sbu = ?,
+           call_status = ?,
+           call_outcome = ?,
+           myicon_satisfaction = ?,
+           used_voip = ?,
+           voip_satisfaction = ?,
+           status_kelengkapan = ?,
+           agent_notes = ?,
+           callback_at = ?,
+           form_answers_json = ?,
+           form_updated_at = ?,
+           form_updated_by_user_id = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      [
+        payload.customerName.trim(),
+        payload.customerPhone.trim(),
+        payload.idPelanggan.trim(),
+        payload.idPermohonan.trim(),
+        payload.sbu.trim(),
+        callStatus,
+        payload.callOutcome,
+        derived.myiconSatisfaction,
+        derived.usedVoip,
+        derived.voipSatisfaction,
+        derived.statusKelengkapan,
+        payload.agentNotes?.trim() || null,
+        callStatus === 'callback' ? payload.callbackAt?.trim() || null : null,
+        JSON.stringify(payload.formAnswers ?? {}),
+        now,
+        actor.userId,
+        now,
+        surveyId,
+      ],
+    );
+
+    const updated = await this.getMyIconVoipSurveyById(surveyId);
+    if (!updated) {
+      throw new Error('Data Rating MyICON+ & VoIP tidak ditemukan setelah diperbarui.');
+    }
+    return updated;
+  }
+
+  async deleteMyIconVoipSurveys(
+    surveyIds: string[],
+    actor: { userId: string; role: UserRole },
+  ): Promise<{ deletedCount: number; deletedIds: string[] }> {
+    const uniqueIds = Array.from(new Set(surveyIds.map((id) => id.trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      throw new CxRepositoryError(400, 'VALIDATION_ERROR', 'Pilih minimal satu data survei.');
+    }
+
+    const placeholders = uniqueIds.map(() => '?').join(', ');
+    const [existingRows] = await this.pool.query<
+      Array<RowDataPacket & { id: string; agent_user_id: string }>
+    >(
+      `SELECT id, agent_user_id FROM cx_myicon_voip_surveys WHERE id IN (${placeholders})`,
+      uniqueIds,
+    );
+
+    if (existingRows.length === 0) {
+      throw new CxRepositoryError(404, 'SURVEY_NOT_FOUND', 'Data survei tidak ditemukan.');
+    }
+
+    if (actor.role === 'agent') {
+      const hasUnauthorized = existingRows.some((r) => r.agent_user_id !== actor.userId);
+      if (hasUnauthorized) {
+        throw new CxRepositoryError(
+          403,
+          'FORBIDDEN',
+          'Agent CX hanya dapat menghapus data Rating MyICON+ & VoIP miliknya sendiri.',
+        );
+      }
+    }
+
+    const existingIds = existingRows.map((r) => r.id);
+    const delPlaceholders = existingIds.map(() => '?').join(', ');
+    await this.pool.query(
+      `DELETE FROM cx_myicon_voip_surveys WHERE id IN (${delPlaceholders})`,
+      existingIds,
+    );
+    return {
+      deletedCount: existingIds.length,
+      deletedIds: existingIds,
+    };
+  }
+
+  private buildMyIconVoipFilterQuery(filters: {
+    agentUserId?: string;
+    callStatus?: CxCallStatus;
+    myIconSatisfaction?: CxMyIconVoipSatisfactionStatus | 'none';
+    voipSatisfaction?: CxMyIconVoipSatisfactionStatus | 'none';
+    dateFrom?: string;
+    dateTo?: string;
+    q?: string;
+  }): {
+    whereSql: string;
+    params: unknown[];
+    summaryWhereSql: string;
+    summaryParams: unknown[];
+  } {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    const summaryClauses: string[] = [];
+    const summaryParams: unknown[] = [];
+
+    const pushBoth = (clause: string, ...vals: unknown[]) => {
+      clauses.push(clause);
+      params.push(...vals);
+      summaryClauses.push(clause);
+      summaryParams.push(...vals);
+    };
+
+    if (filters.agentUserId) {
+      pushBoth('mv.agent_user_id = ?', filters.agentUserId);
+    }
+    if (filters.dateFrom) {
+      pushBoth('COALESCE(mv.form_submitted_at, mv.created_at) >= ?', parseWibDateBound(filters.dateFrom, 'start'));
+    }
+    if (filters.dateTo) {
+      pushBoth('COALESCE(mv.form_submitted_at, mv.created_at) <= ?', parseWibDateBound(filters.dateTo, 'end'));
+    }
+    if (filters.q && filters.q.trim()) {
+      const pattern = `%${filters.q.trim().toLowerCase()}%`;
+      pushBoth(
+        `(LOWER(mv.customer_name) LIKE ? OR LOWER(mv.id_pelanggan) LIKE ? OR LOWER(mv.id_permohonan) LIKE ? OR LOWER(mv.customer_phone) LIKE ? OR LOWER(mv.sbu) LIKE ? OR LOWER(COALESCE(mv.agent_notes, '')) LIKE ?)`,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+      );
+    }
+
+    if (filters.callStatus) {
+      clauses.push('mv.call_status = ?');
+      params.push(filters.callStatus);
+    }
+    if (filters.myIconSatisfaction === 'none') {
+      clauses.push('mv.myicon_satisfaction IS NULL');
+    } else if (filters.myIconSatisfaction) {
+      clauses.push('mv.myicon_satisfaction = ?');
+      params.push(filters.myIconSatisfaction);
+    }
+    if (filters.voipSatisfaction === 'none') {
+      clauses.push('mv.voip_satisfaction IS NULL');
+    } else if (filters.voipSatisfaction) {
+      clauses.push('mv.voip_satisfaction = ?');
+      params.push(filters.voipSatisfaction);
+    }
+
+    return {
+      whereSql: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '',
+      params,
+      summaryWhereSql: summaryClauses.length > 0 ? `WHERE ${summaryClauses.join(' AND ')}` : '',
+      summaryParams,
+    };
+  }
+
+  async listMyIconVoipSurveys(filters: {
+    agentUserId?: string;
+    callStatus?: CxCallStatus;
+    myIconSatisfaction?: CxMyIconVoipSatisfactionStatus | 'none';
+    voipSatisfaction?: CxMyIconVoipSatisfactionStatus | 'none';
+    dateFrom?: string;
+    dateTo?: string;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<{
+    items: CxMyIconVoipSurveyRecord[];
+    totalItems: number;
+    page: number;
+    pageSize: number;
+    totalPages: number;
+    stats: CxMyIconVoipSurveyStats;
+  }> {
+    const pageSize = Math.min(100, Math.max(1, Number(filters.pageSize ?? 20)));
+    const requestedPage = Math.max(1, Number(filters.page ?? 1));
+    const { whereSql, params, summaryWhereSql, summaryParams } =
+      this.buildMyIconVoipFilterQuery(filters);
+
+    const [[countRows], [statsRows]] = await Promise.all([
+      this.pool.query<Array<RowDataPacket & { cnt: number }>>(
+        `SELECT COUNT(*) AS cnt FROM cx_myicon_voip_surveys mv ${whereSql}`,
+        params,
+      ),
+      this.pool.query<Array<RowDataPacket & Record<string, unknown>>>(
+        `SELECT
+          COUNT(*) AS total,
+          COALESCE(SUM(CASE WHEN mv.call_status = 'completed' THEN 1 ELSE 0 END), 0) AS completed_cnt,
+          COALESCE(SUM(CASE WHEN mv.call_status = 'callback' THEN 1 ELSE 0 END), 0) AS callback_cnt,
+          COALESCE(SUM(CASE WHEN mv.call_status = 'disconnected' THEN 1 ELSE 0 END), 0) AS disconnected_cnt,
+          COALESCE(SUM(CASE WHEN mv.call_outcome = 'tersambung' AND mv.call_status <> 'disconnected' THEN 1 ELSE 0 END), 0) AS connected_cnt,
+          COALESCE(SUM(CASE WHEN mv.myicon_satisfaction = 'puas' THEN 1 ELSE 0 END), 0) AS puas_myicon_cnt,
+          COALESCE(SUM(CASE WHEN mv.myicon_satisfaction = 'tidak_puas' THEN 1 ELSE 0 END), 0) AS tidak_puas_myicon_cnt,
+          COALESCE(SUM(CASE WHEN mv.used_voip = 'ya' THEN 1 ELSE 0 END), 0) AS voip_used_cnt,
+          COALESCE(SUM(CASE WHEN mv.voip_satisfaction = 'puas' THEN 1 ELSE 0 END), 0) AS voip_puas_cnt,
+          COALESCE(SUM(CASE WHEN mv.voip_satisfaction = 'tidak_puas' THEN 1 ELSE 0 END), 0) AS voip_tidak_puas_cnt
+         FROM cx_myicon_voip_surveys mv
+         ${summaryWhereSql}`,
+        summaryParams,
+      ),
+    ]);
+
+    const totalItems = Number(countRows[0]?.cnt ?? 0);
+    const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+    const page = Math.min(requestedPage, totalPages);
+    const offset = (page - 1) * pageSize;
+
+    const [rows] = await this.pool.query<
+      Array<
+        RowDataPacket & {
+          id: string;
+          agent_user_id: string;
+          agent_name: string | null;
+          joined_agent_name: string | null;
+          customer_name: string;
+          customer_phone: string;
+          id_pelanggan: string;
+          id_permohonan: string;
+          sbu: string;
+          call_status: CxCallStatus;
+          call_outcome: CxCallOutcome | null;
+          myicon_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+          used_voip: 'ya' | 'tidak' | null;
+          voip_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+          status_kelengkapan: 'Lengkap' | 'Tidak lengkap' | null;
+          agent_notes: string | null;
+          callback_at: string | null;
+          form_answers_json: string;
+          form_submitted_at: string;
+          form_updated_at: string;
+          form_updated_by_user_id: string | null;
+          form_updated_by_name: string | null;
+          created_at: string;
+          updated_at: string;
+        }
+      >
+    >(
+      `SELECT mv.*,
+              u.name AS joined_agent_name,
+              updater.name AS form_updated_by_name
+       FROM cx_myicon_voip_surveys mv
+       LEFT JOIN users u ON u.id = mv.agent_user_id
+       LEFT JOIN users updater ON updater.id = mv.form_updated_by_user_id
+       ${whereSql}
+       ORDER BY COALESCE(mv.form_updated_at, mv.form_submitted_at, mv.created_at) DESC
+       LIMIT ? OFFSET ?`,
+      [...params, pageSize, offset],
+    );
+
+    const st = statsRows[0] ?? {};
+    return {
+      items: rows.map((r) => this.mapMyIconVoipSurveyRow(r)),
+      totalItems,
+      page,
+      pageSize,
+      totalPages,
+      stats: {
+        total: Number(st.total ?? 0),
+        completed: Number(st.completed_cnt ?? 0),
+        callback: Number(st.callback_cnt ?? 0),
+        disconnected: Number(st.disconnected_cnt ?? 0),
+        connected: Number(st.connected_cnt ?? 0),
+        puasMyIcon: Number(st.puas_myicon_cnt ?? 0),
+        tidakPuasMyIcon: Number(st.tidak_puas_myicon_cnt ?? 0),
+        voipUsed: Number(st.voip_used_cnt ?? 0),
+        voipPuas: Number(st.voip_puas_cnt ?? 0),
+        voipTidakPuas: Number(st.voip_tidak_puas_cnt ?? 0),
+      },
+    };
+  }
+
+  async exportMyIconVoipSurveys(filters: {
+    agentUserId?: string;
+    callStatus?: CxCallStatus;
+    myIconSatisfaction?: CxMyIconVoipSatisfactionStatus | 'none';
+    voipSatisfaction?: CxMyIconVoipSatisfactionStatus | 'none';
+    dateFrom?: string;
+    dateTo?: string;
+    q?: string;
+  }): Promise<CxMyIconVoipSurveyRecord[]> {
+    const { whereSql, params } = this.buildMyIconVoipFilterQuery(filters);
+    const [rows] = await this.pool.query<
+      Array<
+        RowDataPacket & {
+          id: string;
+          agent_user_id: string;
+          agent_name: string | null;
+          joined_agent_name: string | null;
+          customer_name: string;
+          customer_phone: string;
+          id_pelanggan: string;
+          id_permohonan: string;
+          sbu: string;
+          call_status: CxCallStatus;
+          call_outcome: CxCallOutcome | null;
+          myicon_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+          used_voip: 'ya' | 'tidak' | null;
+          voip_satisfaction: CxMyIconVoipSatisfactionStatus | null;
+          status_kelengkapan: 'Lengkap' | 'Tidak lengkap' | null;
+          agent_notes: string | null;
+          callback_at: string | null;
+          form_answers_json: string;
+          form_submitted_at: string;
+          form_updated_at: string;
+          form_updated_by_user_id: string | null;
+          form_updated_by_name: string | null;
+          created_at: string;
+          updated_at: string;
+        }
+      >
+    >(
+      `SELECT mv.*,
+              u.name AS joined_agent_name,
+              updater.name AS form_updated_by_name
+       FROM cx_myicon_voip_surveys mv
+       LEFT JOIN users u ON u.id = mv.agent_user_id
+       LEFT JOIN users updater ON updater.id = mv.form_updated_by_user_id
+       ${whereSql}
+       ORDER BY COALESCE(mv.form_updated_at, mv.form_submitted_at, mv.created_at) DESC
+       LIMIT 20000`,
+      params,
+    );
+    return rows.map((r) => this.mapMyIconVoipSurveyRow(r));
   }
 }
