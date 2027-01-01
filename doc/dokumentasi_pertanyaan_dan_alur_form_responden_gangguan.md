@@ -89,7 +89,7 @@ Dokumentasi ini berisi **daftar lengkap pertanyaan, pilihan jawaban, dan mekanis
 
 ### 5. Nama Responder Salah (`-27`)
 * **Pertanyaan 1:** Lalu dengan siapa saat ini saya berbicara? *(Teks Singkat / Wajib)*
-* **Pertanyaan 2:** Apakah Bapak/Ibu mengetahui proses penanganan gangguan ICONNET di rumah? *(Wajib)*
+* **Pertanyaan 2:** Apakah Bapak/Ibu mengetahui proses penanganan gangguan ICONNET di rumah sejak pelaporan dilakukan hingga selesai? *(Wajib)*
 * **Opsi & Alur (dari Pertanyaan 2):**
   * `Ya, mengetahui` → Lanjut ke **Bagian 8: Kesediaan mengikuti survei (`-32`)**
   * `Tidak mengetahui` → Lanjut ke **Bagian 6: Tidak mengetahui proses penanganan gangguan ICONNET (`-36`)**

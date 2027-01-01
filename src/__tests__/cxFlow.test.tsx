@@ -3905,4 +3905,85 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     expect(await screen.findByText('Ibu Ratna MyICON')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Export Excel \(\.xlsx\)/i })).toBeInTheDocument();
   });
+
+  it('displays updated Responder Salah question wordings for Gangguan and Aktivasi forms', async () => {
+    const readyAgent: AuthUser = { ...agentUser, isOnDuty: true };
+    const revBatch: CxBatchRecord = {
+      ...sampleBatch,
+      id: 'cxb_rev_q',
+      columns: [
+        ...sampleBatch.columns,
+        { key: 'col_8', label: 'Nama SBU', rawLabel: 'Nama SBU', index: 8, isUnnamed: false },
+      ],
+    };
+    const gangTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_rev_g',
+      batchId: 'cxb_rev_q',
+      ticketNo: 'TKT-REV-1',
+      customerName: 'Ibu Hana',
+      sourceCategory: 'Keluhan',
+      serviceType: 'keluhan',
+      cells: {
+        col_0: 'List Ticketing Retail',
+        col_1: 'TKT-REV-1',
+        col_2: 'PEL-REV-1',
+        col_3: 'Keluhan',
+        col_8: 'Jawa Tengah',
+      },
+    };
+    const aktTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_rev_a',
+      batchId: 'cxb_rev_q',
+      ticketNo: 'PRM-REV-2',
+      customerName: 'Bapak Adi',
+      sourceCategory: 'New Activation',
+      serviceType: 'new_activation',
+      cells: {
+        col_0: 'Installation List',
+        col_1: 'PRM-REV-2',
+        col_2: 'PEL-REV-2',
+        col_3: 'New Activation',
+        col_8: 'Jawa Barat',
+      },
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [revBatch] });
+    vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [gangTicket, aktTicket],
+      totalItems: 2,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+      statusCounts: { pending: 2, callback: 0, completed: 0, disconnected: 0 },
+    });
+
+    renderAgentAt('/bucket', readyAgent);
+
+    // 1. Gangguan -> Greeting Salah -> revised question text
+    const gangRow = (await screen.findAllByText('TKT-REV-1')).find((el) => el.closest('tr'))!.closest('tr')!;
+    fireEvent.click(within(gangRow).getByRole('button', { name: /Call Terhubung/i }));
+    const gDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(gDialog).getByLabelText('Salah'));
+    fireEvent.click(within(gDialog).getByRole('button', { name: /Lanjut/i }));
+    expect(
+      await within(gDialog).findByText(
+        /Apakah Bapak\/Ibu mengetahui proses penanganan gangguan ICONNET di rumah sejak pelaporan dilakukan hingga selesai\? \*/i,
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(within(gDialog).getByRole('button', { name: /Tutup/i }));
+
+    // 2. Aktivasi -> Greeting Salah -> revised question text
+    const aktRow = (await screen.findAllByText('PRM-REV-2')).find((el) => el.closest('tr'))!.closest('tr')!;
+    fireEvent.click(within(aktRow).getByRole('button', { name: /Call Terhubung/i }));
+    const aDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(aDialog).getByLabelText('Salah'));
+    fireEvent.click(within(aDialog).getByRole('button', { name: /Lanjut/i }));
+    expect(
+      await within(aDialog).findByText(
+        /Apakah Bapak\/Ibu mengetahui proses pemasangan ICONNET di rumah sejak pendaftaran hingga aktivasi\? \*/i,
+      ),
+    ).toBeInTheDocument();
+  });
 });

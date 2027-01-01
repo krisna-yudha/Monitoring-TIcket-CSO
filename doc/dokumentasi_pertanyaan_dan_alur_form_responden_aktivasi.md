@@ -73,7 +73,7 @@ Pilihan **SBU** (`radio`, wajib):
 ### Bagian 4 *(Cabang Responder Salah)* — Nama Responder Salah
 
 - **Pertanyaan 1**: `Lalu dengan siapa saat ini saya berbicara? *` *(isian singkat, wajib)*
-- **Pertanyaan 2**: `Apakah Bapak/Ibu mengetahui proses pemasangan ICONNET di rumah? *` *(pilihan ganda, wajib)*
+- **Pertanyaan 2**: `Apakah Bapak/Ibu mengetahui proses pemasangan ICONNET di rumah sejak pendaftaran hingga aktivasi? *` *(pilihan ganda, wajib)*
 
 | Opsi Jawaban P2 | Tujuan Bagian Berikutnya |
 | :--- | :--- |

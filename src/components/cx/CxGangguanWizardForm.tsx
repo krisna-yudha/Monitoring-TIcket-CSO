@@ -607,7 +607,7 @@ export function CxGangguanWizardForm({
               </div>
               <GangguanRadioGroup
                 name="mengetahuiProses"
-                legend="Apakah Bapak/Ibu mengetahui proses penanganan gangguan ICONNET di rumah? *"
+                legend="Apakah Bapak/Ibu mengetahui proses penanganan gangguan ICONNET di rumah sejak pelaporan dilakukan hingga selesai? *"
                 value={answers.mengetahuiProses}
                 disabled={!canEdit}
                 options={[

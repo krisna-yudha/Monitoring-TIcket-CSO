@@ -3162,4 +3162,61 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     const directWb = await buildMyIconVoipSurveyWorkbook(tlList.body.items);
     expect(directWb.byteLength).toBeGreaterThan(100);
   });
+
+  it('uses updated Responder Salah question headings in Gangguan and Aktivasi Excel exports', async () => {
+    const baseTicket: CxTicketRecord = {
+      id: 'cxt_hdr_1',
+      batchId: 'cxb_hdr_1',
+      rowNumber: 1,
+      cells: { col_0: 'List Ticketing Retail', col_1: 'TKT-H1', col_2: 'PEL-H1' },
+      ticketNo: 'TKT-H1',
+      customerName: 'Test Customer',
+      customerPhone: '081111111',
+      sourceCategory: 'Keluhan',
+      sourceDate: null,
+      isEliminated: false,
+      eliminationReason: null,
+      distributionStatus: 'assigned',
+      assignedToUserId: 'usr_a',
+      assignedToName: 'Agent A',
+      assignedByUserId: 'usr_tl',
+      assignedAt: '2027-01-01T00:00:00.000Z',
+      callStatus: 'completed',
+      serviceType: 'keluhan',
+      callOutcome: 'tersambung',
+      conformityStatus: 'sesuai',
+      discrepancyReason: null,
+      agentNotes: null,
+      callbackAt: null,
+      formAnswers: { formVersion: 'gangguan_v1', greetingStatus: 'Salah' },
+      formSubmittedAt: '2027-01-01T00:00:00.000Z',
+      formUpdatedAt: '2027-01-01T00:00:00.000Z',
+      formUpdatedByUserId: 'usr_a',
+      createdAt: '2027-01-01T00:00:00.000Z',
+      updatedAt: '2027-01-01T00:00:00.000Z',
+    };
+
+    const gBuf = await buildCxResultsWorkbook([baseTicket], [], { serviceType: 'keluhan' });
+    const gWb = new ExcelJS.Workbook();
+    await gWb.xlsx.load(gBuf as unknown as ArrayBuffer);
+    const gHeaders = (gWb.getWorksheet('Survei Gangguan')!.getRow(1).values as string[]).slice(1);
+    expect(gHeaders).toContain(
+      'Apakah Bapak/Ibu mengetahui proses penanganan gangguan ICONNET di rumah sejak pelaporan dilakukan hingga selesai?',
+    );
+
+    const aTicket: CxTicketRecord = {
+      ...baseTicket,
+      id: 'cxt_hdr_2',
+      sourceCategory: 'New Activation',
+      serviceType: 'new_activation',
+      formAnswers: { formVersion: 'aktivasi_v1', greetingStatus: 'Salah' },
+    };
+    const aBuf = await buildCxResultsWorkbook([aTicket], [], { serviceType: 'new_activation' });
+    const aWb = new ExcelJS.Workbook();
+    await aWb.xlsx.load(aBuf as unknown as ArrayBuffer);
+    const aHeaders = (aWb.getWorksheet('Survei Aktivasi')!.getRow(1).values as string[]).slice(1);
+    expect(aHeaders).toContain(
+      'Apakah Bapak/Ibu mengetahui proses pemasangan ICONNET di rumah sejak pendaftaran hingga aktivasi?',
+    );
+  });
 });

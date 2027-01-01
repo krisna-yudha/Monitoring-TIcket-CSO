@@ -589,7 +589,7 @@ export function CxAktivasiWizardForm({
               </div>
               <AktivasiRadioGroup
                 name="mengetahuiProses"
-                legend="Apakah Bapak/Ibu mengetahui proses pemasangan ICONNET di rumah? *"
+                legend="Apakah Bapak/Ibu mengetahui proses pemasangan ICONNET di rumah sejak pendaftaran hingga aktivasi? *"
                 value={answers.mengetahuiProses}
                 disabled={!canEdit}
                 options={[
