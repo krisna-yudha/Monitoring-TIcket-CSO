@@ -3986,4 +3986,185 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       ),
     ).toBeInTheDocument();
   });
+
+  it('hops from STATUS to KETERANGAN without auto-submitting back to Hasil Pengisian when Team Leader edits pre-filled Gangguan or Aktivasi tickets', async () => {
+    const tlUser: AuthUser = {
+      id: 'usr_tl_edit',
+      name: 'SMG TEAM LEADER CX',
+      username: 'tl_cx',
+      role: 'team_leader',
+      subRole: 'Team Leader Customer Experience',
+      isActive: true,
+      isOnDuty: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const editBatch: CxBatchRecord = {
+      ...sampleBatch,
+      id: 'cxb_edit_1',
+      columns: [
+        ...sampleBatch.columns,
+        { key: 'col_8', label: 'Nama SBU', rawLabel: 'Nama SBU', index: 8, isUnnamed: false },
+      ],
+    };
+    const prefilledGangguanTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_tl_g',
+      batchId: 'cxb_edit_1',
+      ticketNo: 'RPHLKV72',
+      customerName: 'FAUZIAH FAUZIAH FAUZIAH',
+      customerPhone: '',
+      sourceCategory: 'Keluhan',
+      serviceType: 'keluhan',
+      callOutcome: 'tersambung',
+      callStatus: 'callback',
+      conformityStatus: 'sesuai',
+      callbackAt: '2027-01-02T15:00',
+      agentNotes: 'Hubungi lagi jam 15 WIB',
+      formSubmittedAt: now,
+      formUpdatedAt: now,
+      cells: {
+        col_0: 'List Ticketing Retail',
+        col_1: 'RPHLKV72',
+        col_2: '111001193169',
+        col_3: 'Keluhan',
+        col_8: 'Jakarta dan Banten',
+      },
+      formAnswers: {
+        formVersion: 'gangguan_v1',
+        namaOnlineCso: 'Rina CX',
+        namaPelanggan: 'FAUZIAH FAUZIAH FAUZIAH',
+        idPelanggan: '111001193169',
+        idTiket: 'RPHLKV72',
+        sbu: 'Jakarta dan Banten',
+        berhasilTerhubung: 'Ya',
+        greetingStatus: 'Benar',
+        kondisiInternet: 'Normal',
+        bersediaSurvei: 'Tidak bersedia',
+        bersediaDihubungiLain: 'Ya',
+        waktuDihubungi: '02/01/2027 15:00',
+        statusKelengkapan: 'Tidak lengkap',
+        keteranganTambahan: 'Hubungi lagi jam 15 WIB',
+        tindakLanjutNs: ['Tidak perlu tindak lanjut NS'],
+      },
+    };
+    const prefilledAktivasiTicket: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_tl_a',
+      batchId: 'cxb_edit_1',
+      ticketNo: 'PRM-TL-99',
+      customerName: 'FAJAR AKTIVASI',
+      sourceCategory: 'New Activation',
+      serviceType: 'new_activation',
+      callOutcome: 'tersambung',
+      callStatus: 'callback',
+      conformityStatus: 'belum_terkonfirmasi',
+      callbackAt: '2027-01-02T16:00',
+      agentNotes: 'Callback aktivasi jam 16 WIB',
+      formSubmittedAt: now,
+      formUpdatedAt: now,
+      cells: {
+        col_0: 'Installation List',
+        col_1: 'PRM-TL-99',
+        col_2: '111001199999',
+        col_3: 'New Activation',
+        col_8: 'Jawa Tengah',
+      },
+      formAnswers: {
+        formVersion: 'aktivasi_v1',
+        namaOnlineCso: 'Rina CX',
+        namaPelanggan: 'FAJAR AKTIVASI',
+        idPelanggan: '111001199999',
+        idPermohonan: 'PRM-TL-99',
+        sbu: 'Jawa Tengah',
+        berhasilTerhubung: 'Ya',
+        greetingStatus: 'Benar',
+        bersediaSurvei: 'Tidak bersedia',
+        bersediaDihubungiLain: 'Ya',
+        waktuDihubungi: '02/01/2027 16:00',
+        statusKelengkapan: 'Tidak lengkap',
+        keteranganTambahan: 'Callback aktivasi jam 16 WIB',
+        tindakLanjutNs: ['Tidak perlu tindak lanjut NS'],
+      },
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [editBatch] });
+    vi.spyOn(apiClient, 'cxGetAgents').mockResolvedValue({ agents: [] });
+    vi.spyOn(apiClient, 'cxQueryTickets').mockResolvedValue({
+      items: [prefilledGangguanTicket, prefilledAktivasiTicket],
+      totalItems: 2,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+      statusCounts: { pending: 0, callback: 2, completed: 0, disconnected: 0 },
+    });
+    const submitSpy = vi.spyOn(apiClient, 'cxSubmitTicketForm').mockImplementation(async (id, p) => ({
+      ticket: {
+        ...(id === prefilledGangguanTicket.id ? prefilledGangguanTicket : prefilledAktivasiTicket),
+        callStatus: p.callStatus ?? 'callback',
+        callOutcome: p.callOutcome,
+        conformityStatus: p.conformityStatus,
+        formAnswers: p.formAnswers,
+        formSubmittedAt: now,
+        formUpdatedAt: now,
+      },
+    }));
+
+    renderAgentAt('/results', tlUser);
+
+    // 1. Edit Gangguan ticket RPHLKV72 -> step to 6. STATUS -> test BOTH Lengkap and Tidak lengkap -> Lanjut must land on Bagian 27: KETERANGAN without submitting
+    const gangRow = (await screen.findByText('RPHLKV72')).closest('tr')!;
+    fireEvent.click(within(gangRow).getByRole('button', { name: /Edit/i }));
+    const gDialog = await screen.findByRole('dialog');
+
+    fireEvent.click(within(gDialog).getByRole('button', { name: /Lanjut/i })); // sec_3 -> sec_4
+    fireEvent.click(within(gDialog).getByRole('button', { name: /Lanjut/i })); // sec_4 -> sec_8
+    fireEvent.click(within(gDialog).getByRole('button', { name: /Lanjut/i })); // sec_8 -> sec_9
+    fireEvent.click(within(gDialog).getByRole('button', { name: /Lanjut/i })); // sec_9 -> sec_10
+    fireEvent.click(within(gDialog).getByRole('button', { name: /Lanjut/i })); // sec_10 -> sec_26 (STATUS)
+
+    expect(await within(gDialog).findByText(/Bagian 26: STATUS/i)).toBeInTheDocument();
+    const gNextBtn = within(gDialog).getByRole('button', { name: /Lanjut/i });
+    fireEvent.click(within(gDialog).getByLabelText('Lengkap'));
+    fireEvent.click(gNextBtn);
+
+    // Must hop to Bagian 27: KETERANGAN cleanly and NOT auto-submit back to Hasil Pengisian
+    expect(await within(gDialog).findByText(/Bagian 27: KETERANGAN/i)).toBeInTheDocument();
+    expect(submitSpy).not.toHaveBeenCalled();
+
+    // Go back, pick Tidak lengkap, click Lanjut -> still hops cleanly to Bagian 27: KETERANGAN
+    fireEvent.click(within(gDialog).getByRole('button', { name: 'Kembali' }));
+    expect(await within(gDialog).findByText(/Bagian 26: STATUS/i)).toBeInTheDocument();
+    fireEvent.click(within(gDialog).getByLabelText('Tidak lengkap'));
+    fireEvent.click(within(gDialog).getByRole('button', { name: /Lanjut/i }));
+
+    expect(await within(gDialog).findByText(/Bagian 27: KETERANGAN/i)).toBeInTheDocument();
+    expect(submitSpy).not.toHaveBeenCalled();
+
+    const gSaveBtn = within(gDialog).getByRole('button', { name: /Simpan Perubahan/i });
+    expect(gSaveBtn).toHaveAttribute('type', 'button');
+    fireEvent.click(gSaveBtn);
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // 2. Edit Aktivasi ticket PRM-TL-99 -> step to STATUS -> Lanjut must land on Bagian 15: KETERANGAN without auto-submitting
+    const aktRow = (await screen.findByText('PRM-TL-99')).closest('tr')!;
+    fireEvent.click(within(aktRow).getByRole('button', { name: /Edit/i }));
+    const aDialog = await screen.findByRole('dialog');
+
+    fireEvent.click(within(aDialog).getByRole('button', { name: /Lanjut/i })); // sec_3 -> sec_7
+    fireEvent.click(within(aDialog).getByRole('button', { name: /Lanjut/i })); // sec_7 -> sec_8
+    fireEvent.click(within(aDialog).getByRole('button', { name: /Lanjut/i })); // sec_8 -> sec_9
+    fireEvent.click(within(aDialog).getByRole('button', { name: /Lanjut/i })); // sec_9 -> sec_14 (STATUS)
+
+    expect(await within(aDialog).findByText(/Bagian 14: STATUS/i)).toBeInTheDocument();
+    fireEvent.click(within(aDialog).getByRole('button', { name: /Lanjut/i }));
+    expect(
+      await within(aDialog).findByText(/Bagian 15: Keterangan & Tindak Lanjut NS/i),
+    ).toBeInTheDocument();
+    expect(submitSpy).toHaveBeenCalledTimes(1);
+    const aSaveBtn = within(aDialog).getByRole('button', { name: /Simpan Perubahan/i });
+    expect(aSaveBtn).toHaveAttribute('type', 'button');
+  });
 });

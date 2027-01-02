@@ -341,14 +341,8 @@ export function CxMyIconVoipModal({
     setCurrentSection(prevSection);
   };
 
-  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (!canEdit) return;
-
-    if (!isFinalStep) {
-      handleNext();
-      return;
-    }
+  const submitForm = async () => {
+    if (!canEdit || !isFinalStep || saving) return;
 
     const sec1Err = validateMyIconVoipSection('sec_1', answers);
     if (sec1Err) {
@@ -400,6 +394,14 @@ export function CxMyIconVoipModal({
       showToast({ title: 'Gagal menyimpan', description: msg, tone: 'error' });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!canEdit) return;
+    if (!isFinalStep) {
+      handleNext();
     }
   };
 
@@ -1149,6 +1151,7 @@ export function CxMyIconVoipModal({
             <div className="flex items-center gap-2">
               {!isFinalStep ? (
                 <button
+                  key="wizard-next-btn"
                   type="button"
                   onClick={handleNext}
                   className="inline-flex min-h-9.5 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-white hover:bg-blue-700"
@@ -1158,8 +1161,10 @@ export function CxMyIconVoipModal({
                 </button>
               ) : canEdit ? (
                 <button
-                  type="submit"
+                  key="wizard-save-btn"
+                  type="button"
                   disabled={saving}
+                  onClick={() => void submitForm()}
                   className="inline-flex min-h-9.5 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
                 >
                   {saving ? (
