@@ -26,6 +26,8 @@ import type {
   CxBatchRecord,
   CxCallStatus,
   CxConformityStatus,
+  CxNsFollowupCounts,
+  CxNsFollowupFilter,
   CxServiceType,
   CxTicketRecord,
   SpreadsheetColumn,
@@ -39,6 +41,7 @@ import {
   downloadBlobFile,
   formatCxUploadDateLabel,
   formatSafeCustomerName,
+  getCxNsOptionBadgeMeta,
 } from '../../utils/cxLabels';
 import { formatDateTime, formatNumber } from '../../utils/formatters';
 
@@ -55,12 +58,14 @@ export function CxResultsPage() {
   const [serviceType, setServiceType] = useState<'' | CxServiceType>('');
   const [conformityStatus, setConformityStatus] = useState<'' | CxConformityStatus>('');
   const [callStatus, setCallStatus] = useState<'' | CxCallStatus>('');
+  const [nsFollowup, setNsFollowup] = useState<'' | CxNsFollowupFilter>('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
 
   const [tickets, setTickets] = useState<CxTicketRecord[]>([]);
+  const [nsCounts, setNsCounts] = useState<CxNsFollowupCounts | null>(null);
   const [totalItems, setTotalItems] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -94,6 +99,7 @@ export function CxResultsPage() {
         serviceType: serviceType || undefined,
         conformityStatus: conformityStatus || undefined,
         callStatus: callStatus || undefined,
+        nsFollowup: nsFollowup || undefined,
         dateFrom: dateFrom || undefined,
         dateTo: dateTo || undefined,
         q: search || undefined,
@@ -103,6 +109,7 @@ export function CxResultsPage() {
       setTickets(res.items);
       setTotalItems(res.totalItems);
       setTotalPages(res.totalPages);
+      setNsCounts(res.nsCounts ?? null);
     } catch (err) {
       const msg =
         err instanceof ApiClientError ? err.message : 'Gagal memuat hasil pengisian CX.';
@@ -116,6 +123,7 @@ export function CxResultsPage() {
     serviceType,
     conformityStatus,
     callStatus,
+    nsFollowup,
     dateFrom,
     dateTo,
     search,
@@ -136,8 +144,44 @@ export function CxResultsPage() {
   );
   const batchLabelMap = useMemo(() => buildCxBatchLabelMap(batches), [batches]);
 
+  const resolvedNsCounts = useMemo<CxNsFollowupCounts>(() => {
+    if (nsCounts) return nsCounts;
+    let outboundCall = 0;
+    let waMyIcon = 0;
+    let perluNs = 0;
+    let tidakPerlu = 0;
+    let belumDiisi = 0;
+    for (const t of tickets) {
+      const list = t.formAnswers?.tindakLanjutNs ?? [];
+      const hasOutbound = list.some((v) => /outbound\s*call/i.test(v));
+      const hasWa = list.some((v) => /wa\s*-?\s*tindak\s*lanjut/i.test(v));
+      const hasNone = list.some((v) => /tidak\s+perlu/i.test(v));
+      if (hasOutbound) outboundCall += 1;
+      if (hasWa) waMyIcon += 1;
+      if (hasOutbound || hasWa) perluNs += 1;
+      else if (hasNone) tidakPerlu += 1;
+      else belumDiisi += 1;
+    }
+    return {
+      total: tickets.length,
+      outboundCall,
+      waMyIcon,
+      perluNs,
+      tidakPerlu,
+      belumDiisi,
+    };
+  }, [nsCounts, tickets]);
+
   const hasActiveFilters = Boolean(
-    batchId || agentFilterId || serviceType || conformityStatus || callStatus || dateFrom || dateTo || search,
+    batchId ||
+      agentFilterId ||
+      serviceType ||
+      conformityStatus ||
+      callStatus ||
+      nsFollowup ||
+      dateFrom ||
+      dateTo ||
+      search,
   );
 
   const handleResetFilters = () => {
@@ -146,6 +190,7 @@ export function CxResultsPage() {
     setServiceType('');
     setConformityStatus('');
     setCallStatus('');
+    setNsFollowup('');
     setDateFrom('');
     setDateTo('');
     setSearch('');
@@ -161,6 +206,7 @@ export function CxResultsPage() {
         serviceType: serviceType || undefined,
         conformityStatus: conformityStatus || undefined,
         callStatus: callStatus || undefined,
+        nsFollowup: nsFollowup || undefined,
         dateFrom: dateFrom || undefined,
         dateTo: dateTo || undefined,
         q: search || undefined,
@@ -197,7 +243,7 @@ export function CxResultsPage() {
   return (
     <div className="space-y-4">
       <section className="rounded-xl border border-border bg-white p-3.5 shadow-xs space-y-2.5">
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
           <div className="relative xl:col-span-2">
             <Search
               className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-text-secondary"
@@ -293,6 +339,23 @@ export function CxResultsPage() {
             <option value="callback">Callback</option>
             <option value="disconnected">Tidak Terhubung</option>
           </select>
+
+          <select
+            aria-label="Filter Tindak Lanjut NS"
+            value={nsFollowup}
+            onChange={(e) => {
+              setNsFollowup(e.target.value as '' | CxNsFollowupFilter);
+              setPage(1);
+            }}
+            className="h-9 rounded-lg border border-border bg-white px-2.5 text-xs"
+          >
+            <option value="">Semua Tindak Lanjut NS</option>
+            <option value="perlu_ns">Perlu tindak lanjut NS (Semua)</option>
+            <option value="outbound_call">Perlu NS (Outbound call)</option>
+            <option value="wa_myicon">Perlu NS (WA- Tindak lanjut MyICON+)</option>
+            <option value="tidak_perlu">Tidak perlu tindak lanjut NS</option>
+            <option value="none">Belum Terisi NS</option>
+          </select>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
@@ -373,6 +436,75 @@ export function CxResultsPage() {
         </div>
       </section>
 
+      {/* Rekap Hasil Pilihan Tindak Lanjut Negative Solver (NS) */}
+      <section
+        aria-label="Rekap hasil Tindak Lanjut Negative Solver"
+        className="grid grid-cols-2 gap-2.5 lg:grid-cols-4"
+      >
+        {(
+          [
+            {
+              key: '' as const,
+              label: 'Semua Hasil Survei',
+              count: resolvedNsCounts.total,
+              active: nsFollowup === '',
+              baseClass: 'border-border bg-white hover:bg-slate-50',
+              activeClass: 'border-primary bg-primary/5 ring-1 ring-primary/25',
+              countClass: 'text-text-primary',
+            },
+            {
+              key: 'outbound_call' as const,
+              label: 'Perlu tindak lanjut NS (Outbound call)',
+              count: resolvedNsCounts.outboundCall,
+              active: nsFollowup === 'outbound_call',
+              baseClass: 'border-amber-200 bg-amber-50/50 hover:bg-amber-50',
+              activeClass: 'border-amber-400 bg-amber-50 ring-1 ring-amber-300',
+              countClass: 'text-amber-800',
+            },
+            {
+              key: 'wa_myicon' as const,
+              label: 'Perlu tindak lanjut NS (WA- Tindak lanjut MyICON+)',
+              count: resolvedNsCounts.waMyIcon,
+              active: nsFollowup === 'wa_myicon',
+              baseClass: 'border-blue-200 bg-blue-50/50 hover:bg-blue-50',
+              activeClass: 'border-primary bg-blue-50 ring-1 ring-primary/30',
+              countClass: 'text-blue-800',
+            },
+            {
+              key: 'tidak_perlu' as const,
+              label: 'Tidak perlu tindak lanjut NS',
+              count: resolvedNsCounts.tidakPerlu,
+              active: nsFollowup === 'tidak_perlu',
+              baseClass: 'border-emerald-200 bg-emerald-50/40 hover:bg-emerald-50/70',
+              activeClass: 'border-emerald-400 bg-emerald-50 ring-1 ring-emerald-300',
+              countClass: 'text-emerald-800',
+            },
+          ]
+        ).map((card) => (
+          <button
+            key={card.label}
+            type="button"
+            aria-pressed={card.active}
+            onClick={() => {
+              setNsFollowup((prev) =>
+                card.key === '' ? '' : prev === card.key ? '' : card.key,
+              );
+              setPage(1);
+            }}
+            className={`rounded-xl border px-3.5 py-2.5 text-left transition-all ${
+              card.active ? card.activeClass : card.baseClass
+            }`}
+          >
+            <p className="text-[11px] font-medium leading-snug text-text-secondary">
+              {card.label}
+            </p>
+            <p className={`mt-1 text-lg font-bold tabular-nums ${card.countClass}`}>
+              {formatNumber(card.count)}
+            </p>
+          </button>
+        ))}
+      </section>
+
       {loading && tickets.length === 0 ? (
         <div className="rounded-xl border border-border bg-white p-8 text-center text-xs text-text-secondary">
           Memuat hasil pengisian…
@@ -394,7 +526,8 @@ export function CxResultsPage() {
                   <th className="px-3 py-2.5">Layanan</th>
                   <th className="px-3 py-2.5">Panggilan</th>
                   <th className="px-3 py-2.5">Hasil Survei / Kesesuaian</th>
-                  <th className="px-3 py-2.5">Temuan / Catatan &amp; NS</th>
+                  <th className="px-3 py-2.5">Temuan / Catatan</th>
+                  <th className="px-3 py-2.5">Tindak Lanjut NS</th>
                   <th className="px-3 py-2.5">Waktu</th>
                   <th className="px-4 py-2.5 text-right">Aksi</th>
                 </tr>
@@ -517,19 +650,33 @@ export function CxResultsPage() {
                             Kontak lain: {ans.kontakAlternatif}
                           </p>
                         ) : null}
-                        {ans?.tindakLanjutNs?.length ? (
-                          <p className="text-[10px] font-medium text-text-secondary">
-                            {ans.tindakLanjutNs.join('; ')}
-                          </p>
-                        ) : null}
                         {!t.discrepancyReason &&
                         !t.agentNotes &&
                         !(t.callStatus === 'callback' && t.callbackAt) &&
                         !ans?.waktuDihubungi &&
-                        !ans?.kontakAlternatif &&
-                        !ans?.tindakLanjutNs?.length ? (
+                        !ans?.kontakAlternatif ? (
                           <span className="text-slate-300">—</span>
                         ) : null}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {ans?.tindakLanjutNs?.length ? (
+                          <div className="flex flex-col items-start gap-1">
+                            {ans.tindakLanjutNs.map((nsOpt) => {
+                              const meta = getCxNsOptionBadgeMeta(nsOpt);
+                              return (
+                                <span
+                                  key={nsOpt}
+                                  title={meta.label}
+                                  className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${meta.badgeClass}`}
+                                >
+                                  {meta.label}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-[11px] text-text-secondary whitespace-nowrap">
                         {formatDateTime(t.formUpdatedAt || t.formSubmittedAt)}

@@ -20,6 +20,8 @@ import type {
   CxMyIconVoipSatisfactionStatus,
   CxMyIconVoipSurveyRecord,
   CxMyIconVoipSurveyStats,
+  CxNsFollowupCounts,
+  CxNsFollowupFilter,
   CxReassignMode,
   CxSamplingSummary,
   CxSbuTargetConfig,
@@ -182,6 +184,7 @@ export interface CxTicketQueryParams {
   serviceType?: CxServiceType;
   callOutcome?: CxCallOutcome;
   conformityStatus?: CxConformityStatus;
+  nsFollowup?: CxNsFollowupFilter;
   category?: string;
   dateFrom?: string;
   dateTo?: string;
@@ -202,6 +205,7 @@ export interface CxTicketQueryResponse {
     completed: number;
     disconnected: number;
   };
+  nsCounts?: CxNsFollowupCounts;
 }
 
 function buildCxTicketQueryString(params: CxTicketQueryParams = {}): string {
@@ -214,6 +218,7 @@ function buildCxTicketQueryString(params: CxTicketQueryParams = {}): string {
   if (params.serviceType) query.set('serviceType', params.serviceType);
   if (params.callOutcome) query.set('callOutcome', params.callOutcome);
   if (params.conformityStatus) query.set('conformityStatus', params.conformityStatus);
+  if (params.nsFollowup) query.set('nsFollowup', params.nsFollowup);
   if (params.category) query.set('category', params.category);
   if (params.dateFrom) query.set('dateFrom', params.dateFrom);
   if (params.dateTo) query.set('dateTo', params.dateTo);

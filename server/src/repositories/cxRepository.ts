@@ -40,6 +40,8 @@ import type {
   CxMyIconVoipSatisfactionStatus,
   CxMyIconVoipSurveyRecord,
   CxMyIconVoipSurveyStats,
+  CxNsFollowupCounts,
+  CxNsFollowupFilter,
   CxReassignMode,
   CxSbuTargetConfig,
   CxServiceType,
@@ -1581,6 +1583,7 @@ export class CxRepository {
     serviceType?: CxServiceType;
     callOutcome?: CxCallOutcome;
     conformityStatus?: CxConformityStatus;
+    nsFollowup?: CxNsFollowupFilter;
     category?: string;
     dateFrom?: string;
     dateTo?: string;
@@ -1642,6 +1645,23 @@ export class CxRepository {
       clauses.push('t.conformity_status = ?');
       params.push(filters.conformityStatus);
     }
+    if (filters.nsFollowup === 'outbound_call') {
+      clauses.push("COALESCE(t.form_answers_json, '') LIKE '%Perlu tindak lanjut NS (Outbound call)%'");
+    } else if (filters.nsFollowup === 'wa_myicon') {
+      clauses.push(
+        "COALESCE(t.form_answers_json, '') LIKE '%Perlu tindak lanjut NS (WA- Tindak lanjut MyICON+)%'",
+      );
+    } else if (filters.nsFollowup === 'perlu_ns') {
+      clauses.push(
+        "(COALESCE(t.form_answers_json, '') LIKE '%Perlu tindak lanjut NS (Outbound call)%' OR COALESCE(t.form_answers_json, '') LIKE '%Perlu tindak lanjut NS (WA- Tindak lanjut MyICON+)%')",
+      );
+    } else if (filters.nsFollowup === 'tidak_perlu') {
+      clauses.push("COALESCE(t.form_answers_json, '') LIKE '%Tidak perlu tindak lanjut NS%'");
+    } else if (filters.nsFollowup === 'none') {
+      clauses.push(
+        "(t.form_answers_json IS NULL OR (t.form_answers_json NOT LIKE '%Perlu tindak lanjut NS%' AND t.form_answers_json NOT LIKE '%Tidak perlu tindak lanjut NS%'))",
+      );
+    }
     if (filters.category?.trim()) {
       const cat = filters.category.trim().toLowerCase();
       const activationSqlExpr =
@@ -1696,6 +1716,7 @@ export class CxRepository {
     serviceType?: CxServiceType;
     callOutcome?: CxCallOutcome;
     conformityStatus?: CxConformityStatus;
+    nsFollowup?: CxNsFollowupFilter;
     category?: string;
     dateFrom?: string;
     dateTo?: string;
@@ -1714,6 +1735,7 @@ export class CxRepository {
       completed: number;
       disconnected: number;
     };
+    nsCounts?: CxNsFollowupCounts;
   }> {
     await this.cleanupExpiredBatches();
     const pageSize = Math.max(1, Math.min(100, filters.pageSize ?? 25));
@@ -1786,6 +1808,48 @@ export class CxRepository {
       };
     }
 
+    let nsCounts: CxNsFollowupCounts | undefined;
+    if (filters.scope === 'results') {
+      const nsFilterSummary = this.buildTicketFilterQuery({
+        ...filters,
+        nsFollowup: undefined,
+      });
+      const [nsRows] = await this.pool.query<
+        Array<
+          RowDataPacket & {
+            total_cnt: number;
+            outbound_cnt: number;
+            wa_cnt: number;
+            perlu_cnt: number;
+            tidak_perlu_cnt: number;
+          }
+        >
+      >(
+        `SELECT
+          COUNT(*) AS total_cnt,
+          COALESCE(SUM(CASE WHEN COALESCE(t.form_answers_json, '') LIKE '%Perlu tindak lanjut NS (Outbound call)%' THEN 1 ELSE 0 END), 0) AS outbound_cnt,
+          COALESCE(SUM(CASE WHEN COALESCE(t.form_answers_json, '') LIKE '%Perlu tindak lanjut NS (WA- Tindak lanjut MyICON+)%' THEN 1 ELSE 0 END), 0) AS wa_cnt,
+          COALESCE(SUM(CASE WHEN COALESCE(t.form_answers_json, '') LIKE '%Perlu tindak lanjut NS (Outbound call)%' OR COALESCE(t.form_answers_json, '') LIKE '%Perlu tindak lanjut NS (WA- Tindak lanjut MyICON+)%' THEN 1 ELSE 0 END), 0) AS perlu_cnt,
+          COALESCE(SUM(CASE WHEN COALESCE(t.form_answers_json, '') LIKE '%Tidak perlu tindak lanjut NS%' THEN 1 ELSE 0 END), 0) AS tidak_perlu_cnt
+         FROM cx_tickets t
+         LEFT JOIN users assignee ON assignee.id = t.assigned_to_user_id
+         ${nsFilterSummary.whereSql}`,
+        nsFilterSummary.params,
+      );
+      const nsRow = nsRows[0];
+      const total = Number(nsRow?.total_cnt ?? 0);
+      const perluNs = Number(nsRow?.perlu_cnt ?? 0);
+      const tidakPerlu = Number(nsRow?.tidak_perlu_cnt ?? 0);
+      nsCounts = {
+        total,
+        outboundCall: Number(nsRow?.outbound_cnt ?? 0),
+        waMyIcon: Number(nsRow?.wa_cnt ?? 0),
+        perluNs,
+        tidakPerlu,
+        belumDiisi: Math.max(0, total - perluNs - tidakPerlu),
+      };
+    }
+
     return {
       items: rows.map(mapTicket),
       totalItems,
@@ -1793,6 +1857,7 @@ export class CxRepository {
       pageSize,
       totalPages,
       ...(statusCounts ? { statusCounts } : {}),
+      ...(nsCounts ? { nsCounts } : {}),
     };
   }
 
@@ -1804,6 +1869,7 @@ export class CxRepository {
     serviceType?: CxServiceType;
     callOutcome?: CxCallOutcome;
     conformityStatus?: CxConformityStatus;
+    nsFollowup?: CxNsFollowupFilter;
     category?: string;
     dateFrom?: string;
     dateTo?: string;

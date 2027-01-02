@@ -62,6 +62,40 @@ export const CX_CONFORMITY_META: Record<
   },
 };
 
+export function getCxNsOptionBadgeMeta(option: string): {
+  label: string;
+  shortLabel: string;
+  badgeClass: string;
+} {
+  const normalized = option.trim();
+  if (/outbound\s*call/i.test(normalized)) {
+    return {
+      label: normalized,
+      shortLabel: 'Perlu NS • Outbound call',
+      badgeClass: 'border-amber-200 bg-amber-100 text-amber-800',
+    };
+  }
+  if (/wa\s*-?\s*tindak\s*lanjut/i.test(normalized)) {
+    return {
+      label: normalized,
+      shortLabel: 'Perlu NS • WA MyICON+',
+      badgeClass: 'border-blue-200 bg-blue-100 text-blue-800',
+    };
+  }
+  if (/tidak\s+perlu/i.test(normalized)) {
+    return {
+      label: normalized,
+      shortLabel: 'Tidak perlu NS',
+      badgeClass: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+    };
+  }
+  return {
+    label: normalized,
+    shortLabel: normalized,
+    badgeClass: 'border-slate-200 bg-slate-100 text-slate-700',
+  };
+}
+
 export const CX_ELIMINATION_OPERATORS: Array<{
   value: CxEliminationOperator;
   label: string;

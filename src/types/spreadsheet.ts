@@ -316,6 +316,21 @@ export type CxCallOutcome =
   | 'nomor_salah'
   | 'minta_callback';
 export type CxConformityStatus = 'sesuai' | 'tidak_sesuai' | 'belum_terkonfirmasi';
+export type CxNsFollowupFilter =
+  | 'outbound_call'
+  | 'wa_myicon'
+  | 'perlu_ns'
+  | 'tidak_perlu'
+  | 'none';
+
+export interface CxNsFollowupCounts {
+  total: number;
+  outboundCall: number;
+  waMyIcon: number;
+  perluNs: number;
+  tidakPerlu: number;
+  belumDiisi: number;
+}
 
 export interface CxGangguanFormAnswers {
   formVersion?: 'gangguan_v1' | 'aktivasi_v1';

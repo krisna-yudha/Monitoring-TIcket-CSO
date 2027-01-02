@@ -32,6 +32,7 @@ import type {
   CxMyIconContactedMetricSource,
   CxMyIconVoipFormAnswers,
   CxMyIconVoipSatisfactionStatus,
+  CxNsFollowupFilter,
   CxReassignMode,
   CxSamplingConfig,
   CxServiceType,
@@ -70,6 +71,19 @@ function normalizeMyIconVoipFormAnswers(raw: unknown): CxMyIconVoipFormAnswers {
     }
   }
   return cleaned as CxMyIconVoipFormAnswers;
+}
+
+function parseNsFollowupFilter(raw: unknown): CxNsFollowupFilter | undefined {
+  if (
+    raw === 'outbound_call' ||
+    raw === 'wa_myicon' ||
+    raw === 'perlu_ns' ||
+    raw === 'tidak_perlu' ||
+    raw === 'none'
+  ) {
+    return raw;
+  }
+  return undefined;
 }
 
 function parseMyIconSatisfactionFilter(
@@ -866,6 +880,7 @@ const requireCxSupervisor = requireRole('team_leader', 'admin');
           ? (req.query.conformityStatus as CxConformityStatus)
           : undefined;
       const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+      const nsFollowup = parseNsFollowupFilter(req.query.nsFollowup);
       const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined;
       const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined;
       const q = typeof req.query.q === 'string' ? req.query.q : undefined;
@@ -880,6 +895,7 @@ const requireCxSupervisor = requireRole('team_leader', 'admin');
         serviceType,
         callOutcome,
         conformityStatus,
+        nsFollowup,
         category,
         dateFrom,
         dateTo,
@@ -1004,6 +1020,7 @@ const requireCxSupervisor = requireRole('team_leader', 'admin');
         req.query.conformityStatus === 'belum_terkonfirmasi'
           ? (req.query.conformityStatus as CxConformityStatus)
           : undefined;
+      const nsFollowup = parseNsFollowupFilter(req.query.nsFollowup);
       const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined;
       const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined;
       const q = typeof req.query.q === 'string' ? req.query.q : undefined;
@@ -1015,6 +1032,7 @@ const requireCxSupervisor = requireRole('team_leader', 'admin');
         callStatus,
         serviceType,
         conformityStatus,
+        nsFollowup,
         dateFrom,
         dateTo,
         q,

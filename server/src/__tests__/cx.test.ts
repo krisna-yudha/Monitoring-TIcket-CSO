@@ -56,6 +56,8 @@ import type {
   CxMyIconVoipFormAnswers,
   CxMyIconVoipSatisfactionStatus,
   CxMyIconVoipSurveyRecord,
+  CxNsFollowupCounts,
+  CxNsFollowupFilter,
   CxSbuTargetConfig,
   CxShiftReportScope,
   CxTicketRecord,
@@ -586,6 +588,7 @@ function createCxTestEnv() {
       scope?: string;
       assignedToUserId?: string;
       callStatus?: CxTicketRecord['callStatus'];
+      nsFollowup?: CxNsFollowupFilter;
       page?: number;
       pageSize?: number;
     }) {
@@ -627,6 +630,46 @@ function createCxTestEnv() {
       if (filters.callStatus) {
         items = items.filter((t) => t.callStatus === filters.callStatus);
       }
+
+      const hasNsOption = (t: CxTicketRecord, needle: RegExp) =>
+        (t.formAnswers?.tindakLanjutNs ?? []).some((v) => needle.test(v));
+
+      let nsCounts: CxNsFollowupCounts | undefined;
+      if (filters.scope === 'results') {
+        const outboundCall = items.filter((t) => hasNsOption(t, /outbound\s*call/i)).length;
+        const waMyIcon = items.filter((t) => hasNsOption(t, /wa\s*-?\s*tindak\s*lanjut/i)).length;
+        const perluNs = items.filter(
+          (t) =>
+            hasNsOption(t, /outbound\s*call/i) ||
+            hasNsOption(t, /wa\s*-?\s*tindak\s*lanjut/i),
+        ).length;
+        const tidakPerlu = items.filter((t) => hasNsOption(t, /tidak\s+perlu/i)).length;
+        nsCounts = {
+          total: items.length,
+          outboundCall,
+          waMyIcon,
+          perluNs,
+          tidakPerlu,
+          belumDiisi: Math.max(0, items.length - perluNs - tidakPerlu),
+        };
+      }
+
+      if (filters.nsFollowup === 'outbound_call') {
+        items = items.filter((t) => hasNsOption(t, /outbound\s*call/i));
+      } else if (filters.nsFollowup === 'wa_myicon') {
+        items = items.filter((t) => hasNsOption(t, /wa\s*-?\s*tindak\s*lanjut/i));
+      } else if (filters.nsFollowup === 'perlu_ns') {
+        items = items.filter(
+          (t) =>
+            hasNsOption(t, /outbound\s*call/i) ||
+            hasNsOption(t, /wa\s*-?\s*tindak\s*lanjut/i),
+        );
+      } else if (filters.nsFollowup === 'tidak_perlu') {
+        items = items.filter((t) => hasNsOption(t, /tidak\s+perlu/i));
+      } else if (filters.nsFollowup === 'none') {
+        items = items.filter((t) => (t.formAnswers?.tindakLanjutNs ?? []).length === 0);
+      }
+
       return {
         items,
         totalItems: items.length,
@@ -634,10 +677,20 @@ function createCxTestEnv() {
         pageSize: filters.pageSize ?? 25,
         totalPages: 1,
         ...(statusCounts ? { statusCounts } : {}),
+        ...(nsCounts ? { nsCounts } : {}),
       };
     },
-    async exportTickets() {
-      const items = Array.from(tickets.values()).filter((t) => t.formSubmittedAt !== null);
+    async exportTickets(filters: { nsFollowup?: CxNsFollowupFilter } = {}) {
+      let items = Array.from(tickets.values()).filter((t) => t.formSubmittedAt !== null);
+      const hasNsOption = (t: CxTicketRecord, needle: RegExp) =>
+        (t.formAnswers?.tindakLanjutNs ?? []).some((v) => needle.test(v));
+      if (filters.nsFollowup === 'outbound_call') {
+        items = items.filter((t) => hasNsOption(t, /outbound\s*call/i));
+      } else if (filters.nsFollowup === 'wa_myicon') {
+        items = items.filter((t) => hasNsOption(t, /wa\s*-?\s*tindak\s*lanjut/i));
+      } else if (filters.nsFollowup === 'tidak_perlu') {
+        items = items.filter((t) => hasNsOption(t, /tidak\s+perlu/i));
+      }
       const firstBatch = Array.from(batches.values())[0];
       return { tickets: items, columns: firstBatch?.columns ?? [] };
     },
@@ -3218,5 +3271,102 @@ describe('CX Excel Service, Elimination Engine, and /api/cx Workflow', () => {
     expect(aHeaders).toContain(
       'Apakah Bapak/Ibu mengetahui proses pemasangan ICONNET di rumah sejak pendaftaran hingga aktivasi?',
     );
+  });
+
+  it('computes nsCounts summary and filters/exports results by Tindak Lanjut Negative Solver choices', async () => {
+    const { app } = createCxTestEnv();
+    const tlLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'tl_cx', password: 'tl123' });
+    const tlToken = tlLogin.body.token as string;
+    const ag1Login = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'agent1', password: 'agent123' });
+    const ag1Token = ag1Login.body.token as string;
+
+    await request(app)
+      .patch('/api/cx/duty')
+      .set('Authorization', `Bearer ${ag1Token}`)
+      .send({ isOnDuty: true });
+
+    const buf = await buildSampleXlsxBuffer();
+    const createBatch = await request(app)
+      .post('/api/cx/batches')
+      .set('Authorization', `Bearer ${tlToken}`)
+      .field('batchName', 'Batch NS Results')
+      .field('eliminationConfig', JSON.stringify({ dedupeByKeys: ['col_0'], requiredNonEmptyKeys: ['col_2'], filterMode: 'eliminate_matching', filterRules: [] }))
+      .attach('file', buf, 'tiket.xlsx');
+    const batchId = createBatch.body.batch.id as string;
+
+    await request(app)
+      .post(`/api/cx/batches/${batchId}/distribute`)
+      .set('Authorization', `Bearer ${tlToken}`)
+      .send({ mode: 'round_robin' });
+
+    const bucketRes = await request(app)
+      .get('/api/cx/tickets?scope=bucket&assignedTo=me')
+      .set('Authorization', `Bearer ${ag1Token}`);
+    const tList = bucketRes.body.items as CxTicketRecord[];
+    expect(tList.length).toBeGreaterThanOrEqual(3);
+
+    await request(app)
+      .patch(`/api/cx/tickets/${tList[0]!.id}/form`)
+      .set('Authorization', `Bearer ${ag1Token}`)
+      .send({
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        conformityStatus: 'sesuai',
+        callStatus: 'completed',
+        formAnswers: { tindakLanjutNs: ['Perlu tindak lanjut NS (Outbound call)'] },
+      });
+    await request(app)
+      .patch(`/api/cx/tickets/${tList[1]!.id}/form`)
+      .set('Authorization', `Bearer ${ag1Token}`)
+      .send({
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        conformityStatus: 'sesuai',
+        callStatus: 'completed',
+        formAnswers: { tindakLanjutNs: ['Perlu tindak lanjut NS (WA- Tindak lanjut MyICON+)'] },
+      });
+    await request(app)
+      .patch(`/api/cx/tickets/${tList[2]!.id}/form`)
+      .set('Authorization', `Bearer ${ag1Token}`)
+      .send({
+        serviceType: 'keluhan',
+        callOutcome: 'tersambung',
+        conformityStatus: 'sesuai',
+        callStatus: 'completed',
+        formAnswers: { tindakLanjutNs: ['Tidak perlu tindak lanjut NS'] },
+      });
+
+    const allRes = await request(app)
+      .get('/api/cx/tickets?scope=results')
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(allRes.status).toBe(200);
+    expect(allRes.body.nsCounts).toEqual({
+      total: 3,
+      outboundCall: 1,
+      waMyIcon: 1,
+      perluNs: 2,
+      tidakPerlu: 1,
+      belumDiisi: 0,
+    });
+
+    const outboundRes = await request(app)
+      .get('/api/cx/tickets?scope=results&nsFollowup=outbound_call')
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(outboundRes.status).toBe(200);
+    expect(outboundRes.body.items).toHaveLength(1);
+    expect(outboundRes.body.items[0].id).toBe(tList[0]!.id);
+    // nsCounts remains scoped to non-NS filters so summary cards keep full counts
+    expect(outboundRes.body.nsCounts.total).toBe(3);
+
+    const waCsvRes = await request(app)
+      .get('/api/cx/results/export?format=csv&nsFollowup=wa_myicon')
+      .set('Authorization', `Bearer ${tlToken}`);
+    expect(waCsvRes.status).toBe(200);
+    expect(waCsvRes.text).toContain('WA- Tindak lanjut MyICON+');
+    expect(waCsvRes.text).not.toContain('Tidak perlu tindak lanjut NS');
   });
 });

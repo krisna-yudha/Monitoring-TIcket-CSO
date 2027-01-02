@@ -501,7 +501,9 @@ describe('Customer Experience (CX) Frontend Flows', () => {
       expect(screen.getByText('Jawa Barat')).toBeInTheDocument();
       expect(screen.getByText('Normal tapi kendala')).toBeInTheDocument();
       expect(screen.getByText(/CSAT 3 • NPS 7/i)).toBeInTheDocument();
-      expect(screen.getByText(/Perlu tindak lanjut NS \(Outbound call\)/i)).toBeInTheDocument();
+      expect(
+        within(screen.getByRole('table')).getByText(/Perlu tindak lanjut NS \(Outbound call\)/i),
+      ).toBeInTheDocument();
     });
 
     // Own ticket has Edit, teammate ticket has Detail (read-only)
@@ -4166,5 +4168,136 @@ describe('Customer Experience (CX) Frontend Flows', () => {
     expect(submitSpy).toHaveBeenCalledTimes(1);
     const aSaveBtn = within(aDialog).getByRole('button', { name: /Simpan Perubahan/i });
     expect(aSaveBtn).toHaveAttribute('type', 'button');
+  });
+
+  it('displays Tindak Lanjut Negative Solver result cards, table badges, filter, and export filtering in Hasil Pengisian', async () => {
+    const tlUser: AuthUser = {
+      id: 'usr_tl_ns',
+      name: 'TL CX',
+      username: 'tl_ns',
+      role: 'team_leader',
+      subRole: 'Team Leader Customer Experience',
+      isActive: true,
+      isOnDuty: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const tOutbound: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_ns_out',
+      ticketNo: 'TKT-OUT-1',
+      customerName: 'Pelanggan Outbound',
+      callStatus: 'completed',
+      conformityStatus: 'sesuai',
+      formSubmittedAt: now,
+      formUpdatedAt: now,
+      formAnswers: {
+        tindakLanjutNs: ['Perlu tindak lanjut NS (Outbound call)'],
+      },
+    };
+    const tWa: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_ns_wa',
+      ticketNo: 'TKT-WA-2',
+      customerName: 'Pelanggan WA',
+      callStatus: 'completed',
+      conformityStatus: 'sesuai',
+      formSubmittedAt: now,
+      formUpdatedAt: now,
+      formAnswers: {
+        tindakLanjutNs: ['Perlu tindak lanjut NS (WA- Tindak lanjut MyICON+)'],
+      },
+    };
+    const tNone: CxTicketRecord = {
+      ...sampleTicket,
+      id: 'cxt_ns_none',
+      ticketNo: 'TKT-NO-3',
+      customerName: 'Pelanggan Tanpa NS',
+      callStatus: 'completed',
+      conformityStatus: 'sesuai',
+      formSubmittedAt: now,
+      formUpdatedAt: now,
+      formAnswers: {
+        tindakLanjutNs: ['Tidak perlu tindak lanjut NS'],
+      },
+    };
+
+    vi.spyOn(apiClient, 'cxListBatches').mockResolvedValue({ batches: [sampleBatch] });
+    vi.spyOn(apiClient, 'cxGetAgents').mockResolvedValue({ agents: [] });
+    const querySpy = vi.spyOn(apiClient, 'cxQueryTickets').mockImplementation(async (params) => {
+      const all = [tOutbound, tWa, tNone];
+      const filtered =
+        params?.nsFollowup === 'outbound_call'
+          ? [tOutbound]
+          : params?.nsFollowup === 'wa_myicon'
+            ? [tWa]
+            : params?.nsFollowup === 'tidak_perlu'
+              ? [tNone]
+              : all;
+      return {
+        items: filtered,
+        totalItems: filtered.length,
+        page: 1,
+        pageSize: 20,
+        totalPages: 1,
+        nsCounts: {
+          total: 3,
+          outboundCall: 1,
+          waMyIcon: 1,
+          perluNs: 2,
+          tidakPerlu: 1,
+          belumDiisi: 0,
+        },
+      };
+    });
+    const exportSpy = vi
+      .spyOn(apiClient, 'cxExportResults')
+      .mockResolvedValue(new Blob(['ok'], { type: 'text/csv' }));
+
+    renderAgentAt('/results', tlUser);
+
+    const summaryRegion = await screen.findByRole('region', {
+      name: /Rekap hasil Tindak Lanjut Negative Solver/i,
+    });
+    expect(within(summaryRegion).getByText('Semua Hasil Survei')).toBeInTheDocument();
+    expect(within(summaryRegion).getByText('Perlu tindak lanjut NS (Outbound call)')).toBeInTheDocument();
+    expect(within(summaryRegion).getByText('Perlu tindak lanjut NS (WA- Tindak lanjut MyICON+)')).toBeInTheDocument();
+    expect(within(summaryRegion).getByText('Tidak perlu tindak lanjut NS')).toBeInTheDocument();
+
+    expect(screen.getByRole('columnheader', { name: /Tindak Lanjut NS/i })).toBeInTheDocument();
+    expect(await screen.findByText('TKT-OUT-1')).toBeInTheDocument();
+    expect(screen.getByText('TKT-WA-2')).toBeInTheDocument();
+    expect(screen.getByText('TKT-NO-3')).toBeInTheDocument();
+
+    // Click Outbound call summary card -> filters table and updates query
+    fireEvent.click(
+      within(summaryRegion).getByRole('button', { name: /Perlu tindak lanjut NS \(Outbound call\)/i }),
+    );
+    await waitFor(() => {
+      expect(querySpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          scope: 'results',
+          nsFollowup: 'outbound_call',
+        }),
+      );
+      expect(screen.queryByText('TKT-WA-2')).not.toBeInTheDocument();
+    });
+
+    // Switch filter dropdown to WA- Tindak lanjut MyICON+ and export -> passes nsFollowup filter
+    fireEvent.change(screen.getByLabelText('Filter Tindak Lanjut NS'), {
+      target: { value: 'wa_myicon' },
+    });
+    await waitFor(() => {
+      expect(screen.getByText('TKT-WA-2')).toBeInTheDocument();
+      expect(screen.queryByText('TKT-OUT-1')).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Ekspor \.xlsx/i }));
+    await waitFor(() => {
+      expect(exportSpy).toHaveBeenCalledWith(
+        'xlsx',
+        expect.objectContaining({ nsFollowup: 'wa_myicon' }),
+      );
+    });
   });
 });
